@@ -260,6 +260,13 @@ module Rdkafka
         # Another thread closed the handle while this one waited for the access
         return if @inner.nil?
 
+        # Operations that ran while the polling thread was joined may have queued more events.
+        # Their callbacks run here, in the thread that holds exclusive access, so `#with_inner`
+        # does not wait.
+        if @polling_thread
+          Rdkafka::Bindings.rd_kafka_poll(@inner, @timeout_ms) while Rdkafka::Bindings.rd_kafka_outq_len(@inner) > 0
+        end
+
         # Destroy the client after locking both mutexes
         @poll_mutex.lock
 
