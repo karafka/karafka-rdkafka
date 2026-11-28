@@ -244,6 +244,9 @@ module Rdkafka
     # When the listener also defines `#offsets_commit_succeeded_listened?`, it is called on each
     # successful commit and a false result skips the call and the conversion of the offsets.
     #
+    # Each consumer checks which of these methods the listener has once, when {#consumer}
+    # creates it. A method defined on the listener after that is not called by that consumer.
+    #
     # @return [Object, #on_offsets_committed, #on_offsets_commit_failed,
     #   #on_offsets_commit_succeeded] listener instance
     attr_writer :consumer_offset_commit_listener
