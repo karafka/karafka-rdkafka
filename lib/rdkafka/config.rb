@@ -653,6 +653,13 @@ module Rdkafka
     # ShareConsumer, which has no native accessor for it
     attr_accessor :share_consumer
 
+    def initialize
+      @offsets_committed_listened = false
+      @offsets_commit_failed_listened = false
+      @offsets_commit_succeeded_listened = false
+      @offsets_commit_succeeded_checked = false
+    end
+
     # Forwards the librdkafka client name to clients that cannot query it themselves. Regular
     # clients resolve their name lazily via rd_kafka_name on their own handle, so only the
     # share consumer (whose handle exposes no name accessor) consumes this.
@@ -725,12 +732,12 @@ module Rdkafka
 
     # @return [Boolean] true if the offset commit listener wants the result of every commit
     def offsets_committed_listened?
-      @offsets_committed_listened == true
+      @offsets_committed_listened
     end
 
     # @return [Boolean] true if the offset commit listener wants the failed commits
     def offsets_commit_failed_listened?
-      @offsets_commit_failed_listened == true
+      @offsets_commit_failed_listened
     end
 
     # @return [Boolean] true if the offset commit listener wants the successful commits
