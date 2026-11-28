@@ -224,6 +224,14 @@ RSpec.describe Rdkafka::Config do
       expect(opaque.offsets_commit_failed_listened?).to be(false)
       expect(opaque.offsets_commit_succeeded_listened?).to be(false)
     end
+
+    it "wants no commits before a listener is set" do
+      fresh = Rdkafka::Opaque.new
+
+      expect(fresh.offsets_committed_listened?).to be(false)
+      expect(fresh.offsets_commit_failed_listened?).to be(false)
+      expect(fresh.offsets_commit_succeeded_listened?).to be(false)
+    end
   end
 
   describe "#describe_properties" do
