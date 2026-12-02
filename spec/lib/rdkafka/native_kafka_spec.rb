@@ -889,3 +889,58 @@ RSpec.describe Rdkafka::NativeKafka, "#with_inner single-owner fast path" do
     end
   end
 end
+
+# Separate describe block: a signal trap handler runs on the main thread with blocking forbidden,
+# which is also the context a GC finalizer can be run in. `#close` has to destroy the handle there
+# anyway, because a librdkafka instance still running when Ruby exits takes the process down.
+RSpec.describe Rdkafka::NativeKafka, "#close from a context that cannot block" do
+  let(:config) { rdkafka_producer_config }
+  let(:native) { config.send(:native_kafka, config.send(:native_config), :rd_kafka_producer) }
+  let(:opaque) { Rdkafka::Opaque.new }
+  let(:client) { described_class.new(native, run_polling_thread: false, opaque: opaque) }
+
+  after { client.close unless client.closed? }
+
+  # Runs the block from a `USR1` trap handler and returns its error class, or `:ok` when it raised
+  # nothing
+  def in_trap_context
+    result = nil
+    previous = trap("USR1") do
+      result = begin
+        yield
+        :ok
+      rescue => error
+        error.class
+      end
+    end
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+
+    Process.kill("USR1", Process.pid)
+    sleep(0.01) until result || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+    expect(result).not_to be_nil, "the trap handler did not run"
+
+    result
+  ensure
+    trap("USR1", previous)
+  end
+
+  it "destroys the handle, which is impossible with a mutex in a trap context" do
+    # Built here, not in the handler: a trap context cannot start the threads the handle needs
+    client
+
+    expect(in_trap_context { client.close }).to eq(:ok)
+    expect(client).to be_closed
+  end
+
+  it "leaves the handle to a closer that can wait when an operation is in flight" do
+    result = client.with_inner { in_trap_context { client.close } }
+
+    expect(result).to eq(:ok)
+    expect(client).not_to be_closed
+
+    client.close
+
+    expect(client).to be_closed
+  end
+end

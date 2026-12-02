@@ -328,11 +328,25 @@ module Rdkafka
     end
 
     # Closes the native Kafka handle and cleans up resources
+    #
+    # A GC finalizer can run this from a trap context, where no mutex can be taken and no condition
+    # variable can be waited on. There the handle is destroyed only if nothing is using it, because
+    # not destroying it is the worse failure: a librdkafka instance that is still running when Ruby
+    # exits takes the process down with it.
+    #
     # @param object_id [Integer, nil] optional object ID (unused, for finalizer compatibility)
-    # @yield optional block to execute before destroying the handle
+    # @yield [FFI::Pointer] optional block to execute with the handle before it is destroyed
     # @return [nil]
-    def close(object_id = nil)
+    def close(object_id = nil, &block)
       return if closed?
+
+      # A GC finalizer can run here from a trap context, where no mutex can be taken and no thread
+      # can be waited for. There the handle is destroyed only if nothing is using it.
+      unless blocking_allowed?
+        teardown_if_idle(&block)
+
+        return nil
+      end
 
       # Indicate to the outside world that we are closing
       @closing = true
@@ -349,31 +363,9 @@ module Rdkafka
         @polling_thread.join
       end
 
-      exclusively do
-        # Another thread closed the handle while this one waited for the access
-        return if @inner.nil?
+      exclusively { teardown(&block) }
 
-        # Operations that ran while the polling thread was joined may have queued more events.
-        # Their callbacks run here, in the thread that holds exclusive access, so `#with_inner`
-        # does not wait.
-        if @polling_thread
-          Rdkafka::Bindings.rd_kafka_poll(@inner, @timeout_ms) while Rdkafka::Bindings.rd_kafka_outq_len(@inner) > 0
-        end
-
-        # Destroy the client after locking both mutexes
-        @poll_mutex.lock
-
-        yield if block_given?
-
-        inner = @inner
-        # Cleared before the destroy: it runs without the GVL, so an interrupt can be delivered
-        # when it returns, and a cleared handle is never used once destroyed
-        @inner = nil
-        Rdkafka::Bindings.rd_kafka_destroy(inner)
-        @opaque = nil
-        @poll_mutex.unlock
-        @poll_mutex = nil
-      end
+      nil
     end
 
     private
@@ -437,6 +429,105 @@ module Rdkafka
           @operations_done.broadcast
         end
       end
+    end
+
+    # Whether the caller can wait for exclusive access
+    #
+    # A GC finalizer can be run in a trap context, and there `Mutex#synchronize` and
+    # `ConditionVariable#wait` raise `ThreadError` instead of blocking. Asking the access mutex is
+    # the only way to find out, and it costs one uncontended lock per close.
+    #
+    # @return [Boolean] whether the caller can block
+    def blocking_allowed?
+      @access_mutex.synchronize { true }
+    rescue ThreadError
+      false
+    end
+
+    # Destroys the handle once the caller holds exclusive access
+    # @yield [FFI::Pointer] optional block to execute with the handle before it is destroyed
+    # @return [nil]
+    def teardown(&block)
+      # Another thread closed the handle while this one waited for the access
+      return if @inner.nil?
+
+      drain_queue
+
+      # Destroy the client after locking both mutexes
+      @poll_mutex.lock
+      destroy(&block)
+      @poll_mutex.unlock
+      @poll_mutex = nil
+
+      nil
+    end
+
+    # Runs the callbacks of the events still queued on the handle, with exclusive access held
+    #
+    # Operations that ran while the polling thread was joined may have queued more events. Their
+    # callbacks run here, in the thread that holds exclusive access, so `#with_inner` does not wait.
+    #
+    # @return [nil]
+    def drain_queue
+      return unless @polling_thread
+
+      Rdkafka::Bindings.rd_kafka_poll(@inner, @timeout_ms) while Rdkafka::Bindings.rd_kafka_outq_len(@inner) > 0
+
+      nil
+    end
+
+    # Destroys the handle without waiting for anything, for a caller that cannot block. It takes
+    # both mutexes only when they are free and leaves the handle alone when anything is using it,
+    # which leaks it but keeps the process alive, and leaves every flag as it found it so a later
+    # close from a thread that can wait still does the whole job.
+    #
+    # @yield [FFI::Pointer] optional block to execute with the handle before it is destroyed
+    # @return [Boolean] whether the handle was destroyed
+    def teardown_if_idle(&block)
+      return false unless @access_mutex.try_lock
+
+      begin
+        return false if @inner.nil? || @synchronizing
+        return false if @operations_in_progress.positive?
+        # `join(0)` never parks the caller, so it is allowed here
+        return false if @polling_thread && !@polling_thread.join(0)
+        return false unless @poll_mutex.try_lock
+
+        @synchronizing = true
+        @closing = true
+
+        begin
+          drain_queue
+          destroy(&block)
+        ensure
+          @synchronizing = false
+          @operations_done.broadcast
+          @poll_mutex.unlock
+          @poll_mutex = nil
+        end
+
+        true
+      ensure
+        @access_mutex.unlock
+      end
+    end
+
+    # Destroys the native handle with both mutexes held
+    # @yield [FFI::Pointer] optional block to execute with the handle before it is destroyed
+    # @return [nil]
+    def destroy(&block)
+      inner = @inner
+      return if inner.nil?
+
+      yield inner if block
+
+      # Cleared before the destroy: it runs without the GVL, so an interrupt can be delivered
+      # when it returns, and a cleared handle is never used once destroyed
+      @inner = nil
+      Rdkafka::Bindings.rd_kafka_destroy(inner)
+      @opaque = nil
+
+      nil
     end
 
     # Finishes the release of `#with_inner` when a signal trap handler raised during it
