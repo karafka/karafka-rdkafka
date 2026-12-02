@@ -284,8 +284,8 @@ describe Rdkafka::NativeKafka, "#with_inner from many threads" do
 
       closer = Thread.new { producer.close }
 
-      expect(closer.join(5)).not_to be_nil
-      expect(results.pop).to eq(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE)
+      refute_nil(closer.join(5))
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE, results.pop)
     end
   end
 
@@ -296,18 +296,38 @@ describe Rdkafka::NativeKafka, "#with_inner from many threads" do
         "message.timeout.ms": 1_000
       ).producer
     end
+    let(:producing) { Queue.new }
+    let(:delay_state) { { active: true } }
 
-    after { producer.close unless producer.closed? }
+    # Mocha cannot call through to the real method and a prepended module cannot be removed, so
+    # it delays the produce only while this test runs. `let` is not thread-safe: the producer is
+    # built before the produce thread uses it
+    before do
+      state = delay_state
+      queue = producing
+
+      producer
+
+      Rdkafka::Bindings.singleton_class.prepend(
+        Module.new do
+          define_method(:rd_kafka_producev) do |*args|
+            if state[:active]
+              queue << true
+              sleep(0.5)
+            end
+
+            super(*args)
+          end
+        end
+      )
+    end
+
+    after do
+      delay_state[:active] = false
+      producer.close unless producer.closed?
+    end
 
     it "delivers its report before the handle is destroyed" do
-      producing = Queue.new
-
-      allow(Rdkafka::Bindings).to receive(:rd_kafka_producev).and_wrap_original do |method, *args|
-        producing << true
-        sleep(0.5)
-        method.call(*args)
-      end
-
       producer_thread = Thread.new do
         producer.produce(topic: "produce_test_topic", payload: "payload")
       end
@@ -316,7 +336,7 @@ describe Rdkafka::NativeKafka, "#with_inner from many threads" do
       producer.close
       report = producer_thread.value.wait(max_wait_timeout_ms: 1_000, raise_response_error: false)
 
-      expect(report.error.code).to eq(:msg_timed_out)
+      assert_equal(:msg_timed_out, report.error.code)
     end
   end
 

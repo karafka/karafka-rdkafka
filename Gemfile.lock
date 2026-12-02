@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    karafka-rdkafka (0.32.3)
+    karafka-rdkafka (0.32.4)
       ffi (~> 1.17.1)
       json (> 2.0)
       logger
