@@ -627,6 +627,10 @@ RSpec.describe Rdkafka::NativeKafka, "#with_inner single-owner fast path" do
     end
   end
 
+  # There is no fast path where there is no GVL to make one plain ivar write safe: `#with_inner` is
+  # `#slow_with_inner` there, and the alias does not go through the counter prepended above anyway
+  before { skip "The fast path is MRI-only" unless RUBY_ENGINE == "ruby" }
+
   context "when a consumer is used from one thread" do
     let(:consumer) { rdkafka_consumer_config.consumer }
     let(:native_kafka) { native_kafka_for(consumer) }
@@ -900,6 +904,10 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a context that cannot block" d
   let(:client) { described_class.new(native, run_polling_thread: false, opaque: opaque) }
 
   after { client.close unless client.closed? }
+
+  # The examples are about a caller that is not allowed to block, which is how MRI runs a signal
+  # trap handler and therefore a GC finalizer
+  before { skip "Depends on MRI's trap-context blocking restriction" if defined?(JRUBY_VERSION) }
 
   # Runs the block from a `USR1` trap handler and returns its error class, or `:ok` when it raised
   # nothing

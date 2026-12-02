@@ -21,7 +21,7 @@
 # scenarios poll a consumer that never connects.
 #
 # Exit codes:
-# - 0: every check passed
+# - 0: every check passed, or the engine has no fast path to check
 # - 1: a check failed
 
 require_relative "support/mock_cluster"
@@ -29,6 +29,13 @@ require "securerandom"
 require "rdkafka"
 
 $stdout.sync = true
+
+# The fast path exists only where a GVL keeps one Ruby thread running at a time. Elsewhere
+# `#with_inner` is `#slow_with_inner`, `@owner` is never set, and there is nothing here to watch.
+unless RUBY_ENGINE == "ruby"
+  puts "PASS: skipped, the single-owner fast path is MRI-only"
+  exit(0)
+end
 
 MESSAGES = 500
 TIMEOUT = 30
