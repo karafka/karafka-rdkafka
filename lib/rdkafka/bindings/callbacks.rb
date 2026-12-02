@@ -62,9 +62,10 @@ module Rdkafka
       RD_KAFKA_RESP_ERR_NO_ERROR
     rescue Exception => err
       # Served from the polling thread (abort_on_exception = true), where an escaping exception
-      # crashes the process, or from the consumer poll methods (`events_poll` too when
-      # `consumer_poll_set` is false) and `Consumer#close`, which would raise it to the caller
-      # through librdkafka's C frames.
+      # crashes the process, or from any thread that polls the handle: the consumer poll methods
+      # (`events_poll` too when `consumer_poll_set` is false), the share consumer `poll` and
+      # `events_poll` methods, `events_poll_nb_each` without a polling thread and `close`, which
+      # would raise it to the caller through librdkafka's C frames.
       Rdkafka::Config.logger.error("Unhandled exception: #{err.class} - #{err.message}")
 
       RD_KAFKA_RESP_ERR_NO_ERROR
