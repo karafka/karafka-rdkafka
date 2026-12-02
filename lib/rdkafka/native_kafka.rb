@@ -9,7 +9,17 @@ module Rdkafka
     # copying it on every call.
     DEFER_INTERRUPTS = { Object => :never }.compare_by_identity.freeze
 
-    private_constant :DEFER_INTERRUPTS
+    # How long `#exclusively` waits between checks of the fast-path operations counter. It waits for
+    # a fast-path operation for as long as that operation takes, because it can be as slow as the
+    # native call it wraps: a `poll` with a large timeout, a blocking commit.
+    EXCLUSIVE_WAIT_STEP = 0.05
+
+    # How long `#exclusively` waits for the fast-path operations counter before logging that it is
+    # still waiting, naming the owner thread and its backtrace. Waiting is not a failure, so it
+    # keeps waiting. The log is what makes a count that never drains diagnosable while it waits.
+    EXCLUSIVE_WAIT_WARN = 30.0
+
+    private_constant :DEFER_INTERRUPTS, :EXCLUSIVE_WAIT_STEP, :EXCLUSIVE_WAIT_WARN
 
     # Creates a new NativeKafka wrapper
     # @param inner [FFI::Pointer] pointer to the native Kafka handle
@@ -42,6 +52,13 @@ module Rdkafka
       # counter for operations in progress using inner, changed only under `@access_mutex`, so no
       # update is lost on Rubies without a GVL (JRuby)
       @operations_in_progress = 0
+      # Single-owner fast path (see `#with_inner`): the thread that first used this handle from
+      # outside `#synchronize`, and how many operations it has in flight. `@owner_operations` is
+      # written only by its owner thread and never under a lock: MRI's GVL makes a plain ivar
+      # update by a single writer atomic, which is what takes both mutexes and the interrupt
+      # deferral off the hot path. `false` disables the fast path, `nil` means not yet claimed.
+      @owner = run_polling_thread ? false : nil
+      @owner_operations = 0
 
       @run_polling_thread = run_polling_thread
 
@@ -86,10 +103,77 @@ module Rdkafka
     end
 
     # Executes a block with the inner native Kafka handle
+    #
+    # Fast path: when the caller is the thread that owns this handle - the normal case, since a
+    # consumer is polled and closed from one thread - there is nothing to coordinate against. The
+    # operation is counted in `@owner_operations`, which only the owner writes, so neither
+    # `@access_mutex` nor `Thread.handle_interrupt` is needed. `#exclusively` still sees the
+    # operation, because it drains that counter too.
+    #
+    # A `Thread#raise`, `Timeout` or a raising `trap` can still skip the decrement, as it could
+    # before the deferral was added: the window is the couple of bytecodes between the increment
+    # and the `ensure` being established. It is deliberately left as a count that is too high
+    # rather than one that is too low - closing then waits and reports it, whereas a count that is
+    # too low would let the handle be destroyed under a live native call. A count left behind by a
+    # thread that has since died is dropped, which is the `Thread#kill` during `poll` case the
+    # deferral was added for. Rubies without a GVL keep the full protocol, where the deferral is
+    # what makes a killed thread's decrement run at all.
+    #
+    # Ownership is per thread, so every fiber of the owner thread shares the fast path. That is
+    # safe because the counter, not the identity check, is what excludes `#exclusively`, and each
+    # fiber balances its own increment.
+    #
     # @yield [FFI::Pointer] the inner native Kafka handle
     # @return [Object] the result of the block
     # @raise [ClosedInnerError] when the inner handle is nil
     def with_inner
+      owner = @owner
+      thread = Thread.current
+
+      if thread.equal?(owner)
+        # Increment before reading `@synchronizing`, so an `#exclusively` that starts in between
+        # either sees this increment or makes this branch see the flag. The other order would let
+        # us enter the native call while the handle is being destroyed.
+        @owner_operations += 1
+
+        if @synchronizing
+          @owner_operations -= 1
+        else
+          begin
+            return @inner.nil? ? raise(ClosedInnerError) : yield(@inner)
+          ensure
+            @owner_operations -= 1
+          end
+        end
+      elsif owner != false && !@access_mutex.owned?
+        # Claim the handle for the first thread to use it from outside `#synchronize`, and again
+        # once that thread has died, so a handle that outlives its thread is not stuck on the slow
+        # path forever. A nested call already holds `@access_mutex`: claiming there would deadlock
+        # (Ruby's mutex is not reentrant) and would let an exclusive operation on an arbitrary
+        # thread steal ownership, so nested calls just take the slow path, which handles a held
+        # lock.
+        @access_mutex.synchronize do
+          current = @owner
+          next unless claimable?(current)
+
+          # Anything a dead owner left in the counter was skipped by an interrupt, and waiting for
+          # it would wait forever
+          @owner_operations = 0
+          @owner = thread
+        end
+      end
+
+      slow_with_inner { yield(@inner) }
+    end
+
+    # Executes a block with the inner native Kafka handle under the full lock protocol
+    #
+    # Used by every thread other than the owner, and by the owner while `#exclusively` runs.
+    #
+    # @yield [FFI::Pointer] the inner native Kafka handle
+    # @return [Object] the result of the block
+    # @raise [ClosedInnerError] when the inner handle is nil
+    def slow_with_inner
       owned = @access_mutex.owned?
       # Set in the same step as the increment, so the `ensure` undoes only an increment that
       # happened, even when `Thread#raise`, `Timeout` or `Thread#kill` interrupts this method
@@ -137,6 +221,15 @@ module Rdkafka
           release_operation(owned, counted) unless released
         end
       end
+    end
+
+    # The fast path counts operations in a plain ivar written only by the owner thread, which is
+    # only safe under a GVL: it keeps one Ruby thread executing at a time. Without one, use the full
+    # mutex protocol, where `Thread.handle_interrupt` is also what makes a killed thread's
+    # decrement run.
+    unless RUBY_ENGINE == "ruby"
+      remove_method(:with_inner)
+      alias_method :with_inner, :slow_with_inner
     end
 
     # Executes a block while holding exclusive access to the native Kafka handle
@@ -285,6 +378,15 @@ module Rdkafka
 
     private
 
+    # Whether the calling thread can claim the handle: nothing owns it yet, or the thread that did
+    # is gone. `false` means the handle has a background polling thread and is never claimed.
+    #
+    # @param owner [Thread, false, nil] the current owner
+    # @return [Boolean]
+    def claimable?(owner)
+      owner.nil? || (owner.is_a?(Thread) && !owner.alive?)
+    end
+
     # Executes a block while holding `@access_mutex`, once all operations in progress are done
     # @yield block to execute with exclusive access
     # @return [Object] the result of the block
@@ -299,6 +401,35 @@ module Rdkafka
           # proceed with certain types of operations like resources destruction as it can cause the
           # process to hang or crash
           @operations_done.wait(@access_mutex) until @operations_in_progress.zero?
+
+          # Fast-path operations are counted outside `@access_mutex` and never broadcast, so they
+          # are waited on with a short clock instead of on the condition variable. There is no
+          # timeout here and there must not be one: a fast-path operation can legitimately take as
+          # long as the native call it wraps - a `poll` with a large timeout, a blocking commit -
+          # and waiting for an operation in flight is what `#exclusively` has always done. A count
+          # left behind by a thread that has since died is the one case that would wait forever,
+          # and it is dropped: a dead thread cannot have an operation in flight any more.
+          if @owner_operations.positive?
+            began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            reported = false
+
+            while @owner_operations.positive?
+              break unless @owner.is_a?(Thread) && @owner.alive?
+
+              @operations_done.wait(@access_mutex, EXCLUSIVE_WAIT_STEP)
+              next if reported
+              next if Process.clock_gettime(Process::CLOCK_MONOTONIC) - began < EXCLUSIVE_WAIT_WARN
+
+              reported = true
+              Rdkafka::Config.logger.warn(
+                "waiting to acquire exclusive access to the native handle: #{@owner.inspect} " \
+                "has #{@owner_operations} operation(s) in flight. If this never resolves, a " \
+                "Thread#raise, Timeout or raising signal trap skipped the decrement of a " \
+                "fast-path operation. Owner backtrace: " \
+                "#{Array(@owner.backtrace).first(5).join(" | ")}"
+              )
+            end
+          end
 
           yield
         ensure

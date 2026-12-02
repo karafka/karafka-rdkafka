@@ -5,6 +5,7 @@
 - [Maintenance] Run CI on Ruby `4.1.0-preview1`.
 - [Fix] Stop `close` from hanging when a callback on the polling thread (a delivery report, the oauthbearer token refresh) uses the client while `close` runs.
 - [Fix] Fail a `Consumer#list_offsets` whose request is in flight at `Consumer#close` with `destroy`, instead of leaving `wait` on its handle blocked until its timeout. Ported from rdkafka-ruby (#1144).
+- [Enhancement] Count operations of the thread that owns a native handle without the access mutex and without deferring interrupts, so consuming from a single thread no longer pays for `Thread.handle_interrupt` on every message. This restores the pre-`0.32.0` consume-path throughput. Handles with a background polling thread (producers and admin) and Rubies without a GVL are unchanged.
 
 ## 0.32.3 (2026-11-30)
 - **[Feature]** Add `#on_offsets_commit_succeeded(list)` to the offset commit listener, called only for a successful commit, and `#offsets_commit_succeeded_listened?` to skip it per commit. For `commit(nil)` the list has every assigned partition (nil offset where nothing was committed).
