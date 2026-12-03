@@ -382,6 +382,29 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it
       expect(nk.instance_variable_get(:@inner)).to be_nil
       expect(ObjectSpace).to have_received(:undefine_finalizer).with(producer)
     end
+
+    # A GC finalizer can run on whichever thread triggers the GC, so it is called here directly from
+    # a delivery callback, the way a GC on the polling thread would run it
+    it "closes the handle when the GC finalizer runs there" do
+      results = Queue.new
+      nk = native_kafka
+      finalizer = nk.finalizer
+
+      producer.delivery_callback = lambda do |_report|
+        results << finalizer.call(nil)
+      rescue => e
+        results << e
+      end
+
+      producer.produce(topic: "produce_test_topic", payload: "payload")
+
+      closer = results.pop(timeout: 10)
+
+      expect(closer).to be_a(Thread)
+      expect(closer.join(10)).not_to be_nil
+      expect(nk.instance_variable_get(:@inner)).to be_nil
+      expect(nk.instance_variable_get(:@polling_thread)).not_to be_alive
+    end
   end
 end
 

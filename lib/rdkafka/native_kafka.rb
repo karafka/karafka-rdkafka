@@ -159,7 +159,17 @@ module Rdkafka
     # Returns a finalizer proc for closing this native Kafka handle
     # @return [Proc] finalizer proc
     def finalizer
-      ->(_) { close }
+      lambda do |_|
+        # A GC finalizer can run on any thread, the polling thread included, and that thread can
+        # never close the handle: it would have to join itself. Ruby runs a finalizer once, so the
+        # close is handed to a thread that can finish it, and the polling thread exits once it sees
+        # the close
+        if @polling_thread && Thread.current.equal?(@polling_thread)
+          Thread.new { close }
+        else
+          close
+        end
+      end
     end
 
     # Returns whether this native Kafka handle is closed or closing
