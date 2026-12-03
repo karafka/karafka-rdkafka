@@ -983,5 +983,13 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a thread that already holds th
     client
 
     expect { client.synchronize { client.close } }.to raise_error(ThreadError)
+
+    # The raise leaves the handle running with `@closing` already set, so `#close` will not take it
+    # again. Destroying it here is not a detail of the example: a librdkafka instance still running
+    # when the process exits takes the process down with it, and a leaked one in a spec file does it
+    # to every other example in the same run.
+    client.synchronize { client.send(:teardown) }
+
+    expect(client).to be_closed
   end
 end
