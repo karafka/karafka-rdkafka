@@ -16,6 +16,7 @@ module Rdkafka
     include Helpers::OAuth
     include Helpers::Metadata
     include Helpers::ListOffsets
+    include Helpers::HandleTracking
     include Helpers::MessageBuildError
 
     # Reason passed to the error callback when closing the consumer fails
@@ -36,6 +37,13 @@ module Rdkafka
       @consumer_queue_holder = []
       # Set under the native access lock once `rd_kafka_consumer_close` ran
       @consumer_closed = false
+      setup_handle_tracking
+      # Set lazily, assigned here so that the lazy setters do not add object shapes
+      @name = nil
+      @isolation_level = nil
+      @consumer_queue = nil
+      @batch_buffer = nil
+      @batch_buffer_size = nil
 
       # Makes sure the consumer is closed (consumer queue destroyed and native client destroyed)
       # before it gets GCed by Ruby.
@@ -59,18 +67,18 @@ module Rdkafka
         proc do
           next if native_kafka.closed?
 
-          close_response = nil
-
-          native_kafka.synchronize do |inner|
+          # All of it has to happen inside `NativeKafka#close`, because that is the one path that
+          # also works when a GC finalizer runs in a trap context, where no mutex can be taken. The
+          # error is reported from inside the block because that is the last moment the handle is
+          # still alive to be reported through.
+          native_kafka.close do |inner|
             close_response = Rdkafka::Bindings.rd_kafka_consumer_close(inner)
 
             queue = queue_holder[0]
             Rdkafka::Bindings.rd_kafka_queue_destroy(queue) if queue
+
+            report_close_error(native_kafka, close_response)
           end
-
-          report_close_error(native_kafka, close_response)
-
-          native_kafka.close
         end
       end
 
@@ -285,6 +293,8 @@ module Rdkafka
       self.class.report_close_error(@native_kafka, close_response) unless close_response.nil?
 
       @native_kafka.close
+      fail_unresolved_handles
+      nil
     end
 
     # Whether this consumer has closed
