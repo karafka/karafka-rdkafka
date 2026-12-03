@@ -160,14 +160,15 @@ module Rdkafka
     # @return [Proc] finalizer proc
     def finalizer
       lambda do |_|
-        # A GC finalizer can run on any thread, the polling thread included, and that thread can
-        # never close the handle: it would have to join itself. Ruby runs a finalizer once, so the
-        # close is handed to a thread that can finish it, and the polling thread exits once it sees
-        # the close
-        if @polling_thread && Thread.current.equal?(@polling_thread)
-          Thread.new { close }
-        else
+        # A GC finalizer runs on whichever thread triggers the GC, which can be one that can never
+        # close the handle (see `#ensure_closable!`). Ruby runs a finalizer once and drops what it
+        # raises, so the close is handed to a thread that can finish it instead
+        if closable_here?
           close
+        else
+          closer = Thread.new { close }
+          closer.name = "rdkafka.native_kafka#close"
+          closer
         end
       end
     end
@@ -313,10 +314,22 @@ module Rdkafka
           "(from inside #synchronize); close it after the block returns"
       end
 
-      return unless @polling_thread && Thread.current.equal?(@polling_thread)
+      return unless on_polling_thread?
 
       raise ThreadError, "cannot close the native handle from a callback on its own polling " \
         "thread; close it from another thread"
+    end
+
+    # Whether the calling thread can finish a close, see `#ensure_closable!`
+    # @return [Boolean]
+    def closable_here?
+      !@access_mutex.owned? && !on_polling_thread?
+    end
+
+    # Whether the calling thread is this handle's polling thread
+    # @return [Boolean]
+    def on_polling_thread?
+      !@polling_thread.nil? && Thread.current.equal?(@polling_thread)
     end
 
     # Executes a block while holding `@access_mutex`, once all operations in progress are done

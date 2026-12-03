@@ -333,6 +333,8 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it
       expect(native_kafka.instance_variable_get(:@inner)).to be_nil
     end
 
+    # `Consumer#close` raises in its own `#synchronize_unless_closed`, before `NativeKafka#close`, so
+    # this covers the finalizer order in `Consumer#close`, not `#ensure_closable!`
     it "keeps the consumer finalizer when Consumer#close raises there" do
       allow(ObjectSpace).to receive(:undefine_finalizer).and_call_original
 
@@ -342,6 +344,17 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it
       consumer.close
 
       expect(ObjectSpace).to have_received(:undefine_finalizer).with(consumer)
+    end
+
+    # A GC triggered by an allocation inside the block would run the finalizer right here
+    it "hands a GC finalizer close there to a new thread" do
+      closer = nil
+
+      native_kafka.synchronize { closer = native_kafka.finalizer.call(nil) }
+
+      expect(closer).to be_a(Thread)
+      expect(closer.join(10)).not_to be_nil
+      expect(native_kafka.instance_variable_get(:@inner)).to be_nil
     end
   end
 
@@ -384,7 +397,8 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it
     end
 
     # A GC finalizer can run on whichever thread triggers the GC, so it is called here directly from
-    # a delivery callback, the way a GC on the polling thread would run it
+    # a delivery callback, the way a GC on the polling thread would run it. A producer stays
+    # reachable from its polling thread (through the opaque), so in practice this is an admin's case
     it "closes the handle when the GC finalizer runs there" do
       results = Queue.new
       nk = native_kafka

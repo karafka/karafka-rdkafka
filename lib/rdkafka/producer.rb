@@ -300,8 +300,7 @@ module Rdkafka
         end
       end
 
-      # Only once the handle is closed: a close that raises (from a callback on the polling thread or
-      # inside `NativeKafka#synchronize`) keeps the finalizer, which then still destroys the handle
+      # Only once closed, so a close that raises keeps the finalizer (see `NativeKafka#close`)
       ObjectSpace.undefine_finalizer(self)
 
       nil
