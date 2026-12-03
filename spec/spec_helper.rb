@@ -11,6 +11,8 @@ $VERBOSE = true
 
 Warning.process do |warning|
   next unless warning.include?(Dir.pwd)
+  # Ignore warnings from gems vendored into the project (e.g. bundle path vendor/bundle in CI)
+  next if warning.include?("/vendor/bundle/")
   # Allow OpenStruct usage only in specs
   next if warning.include?("OpenStruct use") && warning.include?("_spec")
 
@@ -57,7 +59,7 @@ RSpec.configure do |config|
     Rdkafka::Config.error_callback = nil
     Rdkafka::Config.oauthbearer_token_refresh_callback = nil
     # We need to clear it so state does not leak between specs
-    Rdkafka::Producer.partitions_count_cache.to_h.clear
+    Rdkafka::Producer.partition_count_cache.to_h.clear
   end
 
   config.before(:suite) do
