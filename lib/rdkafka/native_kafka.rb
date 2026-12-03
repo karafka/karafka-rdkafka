@@ -57,6 +57,9 @@ module Rdkafka
       # written only by its owner thread and never under a lock: MRI's GVL makes a plain ivar
       # update by a single writer atomic, which is what takes both mutexes and the interrupt
       # deferral off the hot path. `false` disables the fast path, `nil` means not yet claimed.
+      # Whoever touches the handle first owns it, so an application that prepares a consumer on one
+      # thread and polls it on another keeps paying the full protocol; the usual case of one thread
+      # both polling and closing gets the fast path.
       @owner = run_polling_thread ? false : nil
       @owner_operations = 0
 
@@ -332,7 +335,9 @@ module Rdkafka
     # A GC finalizer can run this from a trap context, where no mutex can be taken and no condition
     # variable can be waited on. There the handle is destroyed only if nothing is using it, because
     # not destroying it is the worse failure: a librdkafka instance that is still running when Ruby
-    # exits takes the process down with it.
+    # exits takes the process down with it. A handle with a background polling thread cannot be
+    # released there at all, because stopping that thread means waiting for it, so this covers the
+    # handles that have none - a consumer.
     #
     # @param object_id [Integer, nil] optional object ID (unused, for finalizer compatibility)
     # @yield [FFI::Pointer] optional block to execute with the handle before it is destroyed
@@ -437,8 +442,15 @@ module Rdkafka
     # `ConditionVariable#wait` raise `ThreadError` instead of blocking. Asking the access mutex is
     # the only way to find out, and it costs one uncontended lock per close.
     #
+    # A `ThreadError` is also what a recursive close raises - a caller that holds the access mutex
+    # itself. That one is not a trap context and must keep raising, so it is answered before asking.
+    #
     # @return [Boolean] whether the caller can block
     def blocking_allowed?
+      # Held by this very thread: `#exclusively` raises `ThreadError` here, as it always has, and
+      # treating that as a trap context would leave the handle open without telling anyone
+      return true if @access_mutex.owned?
+
       @access_mutex.synchronize { true }
     rescue ThreadError
       false
@@ -489,7 +501,15 @@ module Rdkafka
       begin
         return false if @inner.nil? || @synchronizing
         return false if @operations_in_progress.positive?
-        # `join(0)` never parks the caller, so it is allowed here
+        # A fast-path operation is counted outside `@access_mutex`, so it is not in
+        # `@operations_in_progress` and has to be waited on the same way. Only a count left behind
+        # by a thread that has since died can be ignored: an interrupt skipped its decrement, and
+        # `#exclusively` does not wait for that one either.
+        owner_dead = @owner.is_a?(Thread) && !@owner.alive?
+        return false if @owner_operations.positive? && !owner_dead
+        # A handle with a background polling thread is not closable here: that thread has to be
+        # told to stop and then waited for, and this caller can do neither, so `join(0)` reports it
+        # still running and the close is left to a caller that can wait
         return false if @polling_thread && !@polling_thread.join(0)
         return false unless @poll_mutex.try_lock
 

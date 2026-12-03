@@ -951,4 +951,37 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a context that cannot block" d
 
     expect(client).to be_closed
   end
+
+  it "leaves the handle alone when the operation in flight is counted on the fast path" do
+    # The first call claims the handle for this thread, so the one below is counted in
+    # `@owner_operations`, outside `@access_mutex`, and not in `@operations_in_progress`
+    client.with_inner { nil }
+
+    result = client.with_inner { in_trap_context { client.close } }
+
+    expect(result).to eq(:ok)
+    expect(client).not_to be_closed
+
+    client.close
+
+    expect(client).to be_closed
+  end
+end
+
+# Separate describe block: a caller that holds the access mutex cannot wait for it either, but it is
+# not a trap context. `#exclusively` has always raised there, and a close that quietly did nothing
+# would leave the handle open without saying so.
+RSpec.describe Rdkafka::NativeKafka, "#close from a thread that already holds the access mutex" do
+  let(:config) { rdkafka_producer_config }
+  let(:native) { config.send(:native_kafka, config.send(:native_config), :rd_kafka_producer) }
+  let(:opaque) { Rdkafka::Opaque.new }
+  let(:client) { described_class.new(native, run_polling_thread: false, opaque: opaque) }
+
+  after { client.close unless client.closed? }
+
+  it "raises instead of leaving the handle open" do
+    client
+
+    expect { client.synchronize { client.close } }.to raise_error(ThreadError)
+  end
 end
