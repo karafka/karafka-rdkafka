@@ -314,6 +314,61 @@ RSpec.describe Rdkafka::NativeKafka, "#with_inner from many threads" do
   end
 end
 
+# Separate describe block with real clients, for a close from a caller that can never finish it
+RSpec.describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it" do
+  context "when called from inside #synchronize" do
+    let(:consumer) { rdkafka_consumer_config.consumer }
+    let(:native_kafka) { consumer.instance_variable_get(:@native_kafka) }
+
+    after { consumer.close unless consumer.closed? }
+
+    it "raises and leaves the handle open for a later close" do
+      expect { native_kafka.synchronize { native_kafka.close } }
+        .to raise_error(ThreadError, /holding its access lock/)
+
+      expect(native_kafka.closed?).to be(false)
+
+      native_kafka.close
+
+      expect(native_kafka.instance_variable_get(:@inner)).to be_nil
+    end
+  end
+
+  context "when called from a callback on the polling thread" do
+    let(:producer) do
+      rdkafka_producer_config(
+        "bootstrap.servers": "127.0.0.1:9095",
+        "message.timeout.ms": 1_000
+      ).producer
+    end
+    let(:native_kafka) { producer.instance_variable_get(:@native_kafka) }
+
+    after { producer.close unless producer.closed? }
+
+    it "raises and leaves the handle open for a later close" do
+      errors = Queue.new
+      nk = native_kafka
+
+      producer.delivery_callback = lambda do |_report|
+        producer.close
+        errors << nil
+      rescue => e
+        errors << e
+      end
+
+      producer.produce(topic: "produce_test_topic", payload: "payload")
+
+      expect(errors.pop).to be_a(ThreadError).and(have_attributes(message: /own polling thread/))
+      expect(nk.closed?).to be(false)
+      expect(nk.instance_variable_get(:@polling_thread)).to be_alive
+
+      producer.close
+
+      expect(nk.instance_variable_get(:@inner)).to be_nil
+    end
+  end
+end
+
 # Separate describe block with real threads parked by TracePoint, to deliver an interrupt at an
 # exact point of `#with_inner`
 RSpec.describe Rdkafka::NativeKafka, "#with_inner when the calling thread is interrupted" do

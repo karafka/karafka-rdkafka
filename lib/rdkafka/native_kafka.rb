@@ -241,6 +241,9 @@ module Rdkafka
     def close(object_id = nil)
       return if closed?
 
+      # Before anything changes, so a close that can never finish leaves the handle as it was
+      ensure_closable!
+
       # Indicate to the outside world that we are closing
       @closing = true
 
@@ -284,6 +287,27 @@ module Rdkafka
     end
 
     private
+
+    # Raises when the calling thread can never finish a close, before `#close` changes anything
+    #
+    # A close from inside `#synchronize` holds `@access_mutex`, which `#exclusively` cannot take
+    # again, and a close from a callback on the polling thread would have to join the thread it runs
+    # on. Both used to fail only after `@closing` was set and the polling thread was told to stop,
+    # leaving a handle that reports itself closed, so no later close (the GC finalizer included)
+    # ever destroyed it.
+    #
+    # @raise [ThreadError] when the calling thread cannot close this handle
+    def ensure_closable!
+      if @access_mutex.owned?
+        raise ThreadError, "cannot close the native handle while holding its access lock " \
+          "(from inside #synchronize); close it after the block returns"
+      end
+
+      return unless @polling_thread && Thread.current.equal?(@polling_thread)
+
+      raise ThreadError, "cannot close the native handle from a callback on its own polling " \
+        "thread; close it from another thread"
+    end
 
     # Executes a block while holding `@access_mutex`, once all operations in progress are done
     # @yield block to execute with exclusive access
