@@ -285,7 +285,6 @@ module Rdkafka
     # Close this producer and wait for the internal poll queue to empty.
     def close
       return if closed?
-      ObjectSpace.undefine_finalizer(self)
 
       @native_kafka.close do
         # We need to remove the topics references objects before we destroy the producer,
@@ -300,6 +299,12 @@ module Rdkafka
           @topics_refs_map = EMPTY_HASH
         end
       end
+
+      # Only once the handle is closed: a close that raises (from a callback on the polling thread or
+      # inside `NativeKafka#synchronize`) keeps the finalizer, which then still destroys the handle
+      ObjectSpace.undefine_finalizer(self)
+
+      nil
     end
 
     # Whether this producer has closed

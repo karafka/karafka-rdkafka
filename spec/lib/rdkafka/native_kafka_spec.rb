@@ -332,6 +332,17 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it
 
       expect(native_kafka.instance_variable_get(:@inner)).to be_nil
     end
+
+    it "keeps the consumer finalizer when Consumer#close raises there" do
+      allow(ObjectSpace).to receive(:undefine_finalizer).and_call_original
+
+      expect { native_kafka.synchronize { consumer.close } }.to raise_error(ThreadError)
+      expect(ObjectSpace).not_to have_received(:undefine_finalizer).with(consumer)
+
+      consumer.close
+
+      expect(ObjectSpace).to have_received(:undefine_finalizer).with(consumer)
+    end
   end
 
   context "when called from a callback on the polling thread" do
@@ -348,6 +359,7 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it
     it "raises and leaves the handle open for a later close" do
       errors = Queue.new
       nk = native_kafka
+      allow(ObjectSpace).to receive(:undefine_finalizer).and_call_original
 
       producer.delivery_callback = lambda do |_report|
         producer.close
@@ -358,13 +370,17 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it
 
       producer.produce(topic: "produce_test_topic", payload: "payload")
 
-      expect(errors.pop).to be_a(ThreadError).and(have_attributes(message: /own polling thread/))
+      error = errors.pop(timeout: 10)
+
+      expect(error).to be_a(ThreadError).and(have_attributes(message: /own polling thread/))
       expect(nk.closed?).to be(false)
       expect(nk.instance_variable_get(:@polling_thread)).to be_alive
+      expect(ObjectSpace).not_to have_received(:undefine_finalizer).with(producer)
 
       producer.close
 
       expect(nk.instance_variable_get(:@inner)).to be_nil
+      expect(ObjectSpace).to have_received(:undefine_finalizer).with(producer)
     end
   end
 end

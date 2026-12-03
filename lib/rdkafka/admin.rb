@@ -137,8 +137,13 @@ module Rdkafka
     # Close this admin instance
     def close
       return if closed?
-      ObjectSpace.undefine_finalizer(self)
+
       @native_kafka.close
+
+      # Only once the handle is closed: a close that raises (from a callback on the polling thread or
+      # inside `NativeKafka#synchronize`) keeps the finalizer, which then still destroys the handle
+      ObjectSpace.undefine_finalizer(self)
+
       fail_unresolved_handles
       nil
     end
