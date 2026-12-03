@@ -396,6 +396,29 @@ RSpec.describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it
       expect(ObjectSpace).to have_received(:undefine_finalizer).with(producer)
     end
 
+    # `#start` assigns `@polling_thread` only after the thread runs, so callbacks of its first poll
+    # can run before it is set; clearing it here recreates that window
+    it "recognises the polling thread before @polling_thread is assigned" do
+      errors = Queue.new
+      nk = native_kafka
+      polling_thread = nk.instance_variable_get(:@polling_thread)
+      nk.instance_variable_set(:@polling_thread, nil)
+
+      producer.delivery_callback = lambda do |_report|
+        producer.close
+        errors << nil
+      rescue => e
+        errors << e
+      end
+
+      producer.produce(topic: "produce_test_topic", payload: "payload")
+      error = errors.pop(timeout: 10)
+      nk.instance_variable_set(:@polling_thread, polling_thread)
+
+      expect(error).to be_a(ThreadError).and(have_attributes(message: /own polling thread/))
+      expect(nk.closed?).to be(false)
+    end
+
     # A GC finalizer can run on whichever thread triggers the GC, so it is called here directly from
     # a delivery callback, the way a GC on the polling thread would run it. A producer stays
     # reachable from its polling thread (through the opaque), so in practice this is an admin's case

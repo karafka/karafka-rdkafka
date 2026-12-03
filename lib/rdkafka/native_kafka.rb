@@ -9,7 +9,11 @@ module Rdkafka
     # copying it on every call.
     DEFER_INTERRUPTS = { Object => :never }.compare_by_identity.freeze
 
-    private_constant :DEFER_INTERRUPTS
+    # Thread variable through which a polling thread names the handle it polls, set before its first
+    # poll so `#on_polling_thread?` is right even before `@polling_thread` is assigned
+    POLLING_FOR = :rdkafka_native_kafka_polling_for
+
+    private_constant :DEFER_INTERRUPTS, :POLLING_FOR
 
     # Creates a new NativeKafka wrapper
     # @param inner [FFI::Pointer] pointer to the native Kafka handle
@@ -66,6 +70,9 @@ module Rdkafka
         if @run_polling_thread
           # Start thread to poll client for delivery callbacks, not used in consumer.
           @polling_thread = Thread.new do
+            # Before the first poll, whose callbacks can run before `@polling_thread` is assigned
+            Thread.current.thread_variable_set(POLLING_FOR, self)
+
             loop do
               @poll_mutex.synchronize do
                 Rdkafka::Bindings.rd_kafka_poll(@inner, @timeout_ms)
@@ -309,12 +316,12 @@ module Rdkafka
     #
     # @raise [ThreadError] when the calling thread cannot close this handle
     def ensure_closable!
+      return if closable_here?
+
       if @access_mutex.owned?
         raise ThreadError, "cannot close the native handle while holding its access lock " \
           "(from inside #synchronize); close it after the block returns"
       end
-
-      return unless on_polling_thread?
 
       raise ThreadError, "cannot close the native handle from a callback on its own polling " \
         "thread; close it from another thread"
@@ -329,7 +336,7 @@ module Rdkafka
     # Whether the calling thread is this handle's polling thread
     # @return [Boolean]
     def on_polling_thread?
-      !@polling_thread.nil? && Thread.current.equal?(@polling_thread)
+      Thread.current.thread_variable_get(POLLING_FOR).equal?(self)
     end
 
     # Executes a block while holding `@access_mutex`, once all operations in progress are done
