@@ -650,3 +650,410 @@ describe Rdkafka::NativeKafka, "#with_inner when a signal trap handler raises" d
     end
   end
 end
+
+# Separate describe block for the single-owner fast path of `#with_inner`. Uses real threads, and
+# counts calls to `#slow_with_inner` to say which path a call took.
+describe Rdkafka::NativeKafka, "#with_inner single-owner fast path" do
+  # Counts the calls that took the full lock protocol
+  SlowCounter = Module.new do
+    def slow_with_inner(&block)
+      @slow_calls = (@slow_calls || 0) + 1
+      super
+    end
+  end
+
+  # `let` memoization is not thread-safe, so anything a spawned thread touches is hoisted into a
+  # local by the examples that spawn.
+  def native_kafka_for(client)
+    client.instance_variable_get(:@native_kafka).tap do |native_kafka|
+      native_kafka.singleton_class.prepend(SlowCounter)
+    end
+  end
+
+  def slow_calls(native_kafka)
+    native_kafka.instance_variable_get(:@slow_calls) || 0
+  end
+
+  # `Queue#pop(5)` is a non-blocking pop, not a timeout
+  def pop_within(queue, seconds)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+
+    loop do
+      return queue.pop(true)
+    rescue ThreadError
+      return nil if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+      sleep(0.01)
+    end
+  end
+
+  # There is no fast path where there is no GVL to make one plain ivar write safe: `#with_inner` is
+  # `#slow_with_inner` there, and the alias does not go through the counter prepended above anyway
+  before { skip "The fast path is MRI-only" unless RUBY_ENGINE == "ruby" }
+
+  context "when a consumer is used from one thread" do
+    let(:consumer) { rdkafka_consumer_config.consumer }
+    let(:native_kafka) { native_kafka_for(consumer) }
+
+    after { consumer.close unless consumer.closed? }
+
+    it "takes the slow path only for the call that claims the handle" do
+      native_kafka.with_inner { |inner| inner }
+
+      500.times { native_kafka.with_inner { |inner| inner } }
+
+      assert_equal(1, slow_calls(native_kafka))
+    end
+
+    it "still raises when the handle is closed" do
+      native_kafka.with_inner { |inner| inner }
+      consumer.close
+
+      assert_raises(Rdkafka::ClosedInnerError) { native_kafka.with_inner { |inner| inner } }
+    end
+
+    it "does not claim the handle for a call nested inside #synchronize" do
+      native_kafka.synchronize { |inner| inner }
+
+      assert_nil(native_kafka.instance_variable_get(:@owner))
+    end
+
+    it "claims the handle for the first call made outside #synchronize" do
+      native_kafka.with_inner { |inner| inner }
+
+      assert_same(Thread.current, native_kafka.instance_variable_get(:@owner))
+    end
+
+    it "works when #synchronize runs before anything else" do
+      refute_nil(native_kafka.synchronize { |inner| inner })
+    end
+  end
+
+  context "when a handle has a background polling thread" do
+    let(:producer) { rdkafka_producer_config.producer }
+    let(:native_kafka) { native_kafka_for(producer) }
+
+    after { producer.close unless producer.closed? }
+
+    it "never uses the fast path, because there is no single owner" do
+      200.times { native_kafka.with_inner { |inner| inner } }
+
+      assert_equal(200, slow_calls(native_kafka))
+    end
+  end
+
+  context "when another thread uses the same consumer" do
+    let(:consumer) { rdkafka_consumer_config.consumer }
+    let(:native_kafka) { native_kafka_for(consumer) }
+
+    after { consumer.close unless consumer.closed? }
+
+    it "runs the block on the other thread and drains the counters" do
+      nk = native_kafka
+      nk.with_inner { |inner| inner }
+      inner = nk.instance_variable_get(:@inner)
+      seen = []
+
+      threads = Array.new(4) { Thread.new { nk.with_inner { |i| seen << i } } }
+      threads.each(&:join)
+
+      assert_equal([inner] * 4, seen)
+      assert_equal(0, nk.instance_variable_get(:@owner_operations))
+      assert_equal(0, nk.instance_variable_get(:@operations_in_progress))
+    end
+
+    it "keeps the original owner" do
+      nk = native_kafka
+      nk.with_inner { |inner| inner }
+
+      Thread.new { nk.with_inner { |inner| inner } }.join
+
+      assert_same(Thread.current, nk.instance_variable_get(:@owner))
+    end
+
+    it "waits for an operation in flight on the owner thread before closing" do
+      nk = native_kafka
+      started = Queue.new
+      holder = Thread.new {
+        nk.with_inner {
+          started << true
+          sleep 0.6
+        }
+      }
+      started.pop
+
+      closed_after = nil
+      closer = Thread.new do
+        began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        consumer.close
+        closed_after = Process.clock_gettime(Process::CLOCK_MONOTONIC) - began
+      end
+
+      refute_nil(closer.join(5))
+      holder.join
+
+      assert_operator(closed_after, :>=, 0.3)
+    end
+  end
+
+  context "when an operation is left in flight" do
+    let(:consumer) { rdkafka_consumer_config.consumer }
+    let(:native_kafka) { native_kafka_for(consumer) }
+
+    it "does not hang close when the thread that started it is gone" do
+      nk = native_kafka
+      started = Queue.new
+      victim = Thread.new {
+        nk.with_inner {
+          started << true
+          sleep 30
+        }
+      }
+      started.pop
+      victim.kill
+      victim.join
+
+      closer = Thread.new { consumer.close }
+
+      refute_nil(closer.join(5))
+    end
+
+    it "waits for a long fast-path operation instead of giving up" do
+      nk = native_kafka
+      started = Queue.new
+      # The thread that owns the handle is the one sitting in the long operation. A fast-path
+      # operation may take as long as the native call it wraps - a `poll` with a large timeout, a
+      # blocking commit - so close has to wait for it rather than give up on a timer.
+      holder = Thread.new do
+        nk.with_inner { |inner| inner }
+        nk.with_inner do
+          started << true
+          sleep 3
+        end
+      end
+      started.pop
+
+      assert_equal(1, nk.instance_variable_get(:@owner_operations))
+
+      closed_after = nil
+      closer = Thread.new do
+        began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        consumer.close
+        closed_after = Process.clock_gettime(Process::CLOCK_MONOTONIC) - began
+      end
+
+      refute_nil(closer.join(10))
+      holder.join
+
+      assert_operator(closed_after, :>=, 2)
+    end
+
+    it "waits for a count that does not drain instead of destroying the handle" do
+      nk = native_kafka
+      nk.with_inner { |inner| inner }
+      # An asynchronous interrupt landing inside the `ensure` of the fast path would skip the
+      # decrement. The window is a couple of bytecodes wide, so the resulting state is set up here
+      # directly rather than raced for. Waiting is the only safe option: the owner is alive, so we
+      # cannot tell a leaked count from a native call that is still running, and destroying the
+      # handle under a live call is worse than waiting.
+      nk.instance_variable_set(:@owner_operations, 1)
+
+      closer = Thread.new { consumer.close }
+
+      assert_nil(closer.join(1))
+
+      nk.instance_variable_set(:@owner_operations, 0)
+
+      refute_nil(closer.join(5))
+    end
+  end
+
+  context "when fibers of the owner thread use the consumer" do
+    let(:consumer) { rdkafka_consumer_config.consumer }
+    let(:native_kafka) { native_kafka_for(consumer) }
+
+    after { consumer.close unless consumer.closed? }
+
+    it "counts every fiber and drains when they finish" do
+      nk = native_kafka
+      nk.with_inner { |inner| inner }
+      fibers = Array.new(2) { Fiber.new { nk.with_inner { Fiber.yield } } }
+      fibers.each(&:resume)
+
+      assert_equal(2, nk.instance_variable_get(:@owner_operations))
+
+      fibers.each(&:resume)
+
+      assert_equal(0, nk.instance_variable_get(:@owner_operations))
+    end
+
+    it "waits for a fiber suspended inside an operation before closing" do
+      nk = native_kafka
+      nk.with_inner { |inner| inner }
+      fiber = Fiber.new { nk.with_inner { Fiber.yield } }
+      fiber.resume
+
+      closer = Thread.new { consumer.close }
+
+      assert_nil(closer.join(0.5))
+
+      fiber.resume
+
+      refute_nil(closer.join(5))
+    end
+  end
+
+  context "when the owner thread goes away" do
+    let(:consumer) { rdkafka_consumer_config.consumer }
+    let(:native_kafka) { native_kafka_for(consumer) }
+
+    after { consumer.close unless consumer.closed? }
+
+    it "hands ownership to the thread that takes over" do
+      nk = native_kafka
+      first = Thread.new do
+        nk.with_inner { |inner| inner }
+        Thread.current
+      end
+      first.value
+      first.join
+
+      nk.with_inner { |inner| inner }
+
+      assert_same(Thread.current, nk.instance_variable_get(:@owner))
+      assert_equal(0, nk.instance_variable_get(:@owner_operations))
+    end
+  end
+
+  context "when a thread uses the consumer while an exclusive block holds it" do
+    let(:consumer) { rdkafka_consumer_config.consumer }
+    let(:native_kafka) { native_kafka_for(consumer) }
+
+    after { consumer.close unless consumer.closed? }
+
+    it "does not start an operation while the handle is held exclusively" do
+      nk = native_kafka
+      entered = Queue.new
+      release = Queue.new
+
+      holder = Thread.new {
+        nk.send(:exclusively) {
+          entered << true
+          release.pop
+        }
+      }
+
+      refute_nil(pop_within(entered, 5))
+
+      worker = Thread.new { nk.with_inner { |inner| inner } }
+      sleep(0.2)
+
+      assert_nil(worker.join(0), "the operation ran while the handle was held exclusively")
+
+      release << true
+
+      refute_nil(worker.join(5))
+      holder.join
+    end
+  end
+end
+
+# Separate describe block: a signal trap handler runs on the main thread with blocking forbidden,
+# which is also the context a GC finalizer can be run in. `#close` has to destroy the handle there
+# anyway, because a librdkafka instance still running when Ruby exits takes the process down.
+describe Rdkafka::NativeKafka, "#close from a context that cannot block" do
+  let(:config) { rdkafka_producer_config }
+  let(:native) { config.send(:native_kafka, config.send(:native_config), :rd_kafka_producer) }
+  let(:opaque) { Rdkafka::Opaque.new }
+  let(:client) { described_class.new(native, run_polling_thread: false, opaque: opaque) }
+
+  after { client.close unless client.closed? }
+
+  # The examples are about a caller that is not allowed to block, which is how MRI runs a signal
+  # trap handler and therefore a GC finalizer
+  before { skip "Depends on MRI's trap-context blocking restriction" if defined?(JRUBY_VERSION) }
+
+  # Runs the block from a `USR1` trap handler and returns its error class, or `:ok` when it raised
+  # nothing
+  def in_trap_context
+    result = nil
+    previous = trap("USR1") do
+      result = begin
+        yield
+        :ok
+      rescue => error
+        error.class
+      end
+    end
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+
+    Process.kill("USR1", Process.pid)
+    sleep(0.01) until result || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+    refute_nil(result, "the trap handler did not run")
+
+    result
+  ensure
+    trap("USR1", previous)
+  end
+
+  it "destroys the handle, which is impossible with a mutex in a trap context" do
+    # Built here, not in the handler: a trap context cannot start the threads the handle needs
+    client
+
+    assert_equal(:ok, in_trap_context { client.close })
+    assert_predicate(client, :closed?)
+  end
+
+  it "leaves the handle to a closer that can wait when an operation is in flight" do
+    result = client.with_inner { in_trap_context { client.close } }
+
+    assert_equal(:ok, result)
+    refute_predicate(client, :closed?)
+
+    client.close
+
+    assert_predicate(client, :closed?)
+  end
+
+  it "leaves the handle alone when the operation in flight is counted on the fast path" do
+    # The first call claims the handle for this thread, so the one below is counted in
+    # `@owner_operations`, outside `@access_mutex`, and not in `@operations_in_progress`
+    client.with_inner { nil }
+
+    result = client.with_inner { in_trap_context { client.close } }
+
+    assert_equal(:ok, result)
+    refute_predicate(client, :closed?)
+
+    client.close
+
+    assert_predicate(client, :closed?)
+  end
+end
+
+# Separate describe block: a caller that holds the access mutex cannot wait for it either, but it is
+# not a trap context. `#exclusively` has always raised there, and a close that quietly did nothing
+# would leave the handle open without saying so.
+describe Rdkafka::NativeKafka, "#close from a thread that already holds the access mutex" do
+  let(:config) { rdkafka_producer_config }
+  let(:native) { config.send(:native_kafka, config.send(:native_config), :rd_kafka_producer) }
+  let(:opaque) { Rdkafka::Opaque.new }
+  let(:client) { described_class.new(native, run_polling_thread: false, opaque: opaque) }
+
+  after { client.close unless client.closed? }
+
+  it "raises instead of leaving the handle open" do
+    client
+
+    assert_raises(ThreadError) { client.synchronize { client.close } }
+
+    # The raise leaves the handle running with `@closing` already set, so `#close` will not take it
+    # again. Destroying it here is not a detail of the example: a librdkafka instance still running
+    # when the process exits takes the process down with it, and a leaked one in a spec file does it
+    # to every other example in the same run.
+    client.synchronize { client.send(:teardown) }
+
+    assert_predicate(client, :closed?)
+  end
+end

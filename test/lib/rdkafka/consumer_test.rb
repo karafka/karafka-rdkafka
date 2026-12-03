@@ -495,33 +495,31 @@ describe Rdkafka::Consumer do
 
     before do
       native_kafka.stubs(:closed?).returns(false)
-      native_kafka.stubs(:synchronize).yields(inner)
+      native_kafka.stubs(:close).yields(inner)
       native_kafka.stubs(:with_inner).yields(inner)
-      native_kafka.stubs(:close)
       Rdkafka::Bindings.stubs(:rd_kafka_consumer_close).returns(0)
       Rdkafka::Bindings.stubs(:rd_kafka_name).returns("rdkafka#consumer-1")
       Rdkafka::Bindings.stubs(:rd_kafka_queue_destroy)
     end
 
-    it "closes the consumer, destroys the consumer queue, then closes the native client" do
+    it "closes the consumer and destroys the consumer queue while closing the native client" do
       queue = FFI::MemoryPointer.new(:int)
       Rdkafka::Bindings.expects(:rd_kafka_consumer_close).with(inner).returns(0)
       Rdkafka::Bindings.expects(:rd_kafka_queue_destroy).with(queue)
-      native_kafka.expects(:close)
+      native_kafka.expects(:close).yields(inner)
 
       described_class.finalizer(native_kafka, [queue]).call
     end
 
     it "does not destroy a queue that was never created" do
       Rdkafka::Bindings.expects(:rd_kafka_queue_destroy).never
-      native_kafka.expects(:close)
+      native_kafka.expects(:close).yields(inner)
 
       described_class.finalizer(native_kafka, []).call
     end
 
     it "does nothing when the native client is already closed" do
       native_kafka.stubs(:closed?).returns(true)
-      native_kafka.expects(:synchronize).never
       native_kafka.expects(:close).never
 
       described_class.finalizer(native_kafka, [FFI::MemoryPointer.new(:int)]).call
@@ -534,25 +532,33 @@ describe Rdkafka::Consumer do
         Rdkafka::Bindings.stubs(:rd_kafka_consumer_close).returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__DESTROY)
       end
 
-      it "reports the error after the close and before the native client is destroyed" do
+      it "reports the error while the handle is still alive, after the queue is destroyed" do
+        order = []
         queue_destroyed = false
-        native_closed = false
         Rdkafka::Bindings.stubs(:rd_kafka_queue_destroy).with { queue_destroyed = true }
-        native_kafka.stubs(:close).with { native_closed = true }
+        handle = inner
+        recording_native_kafka = Object.new
+        recording_native_kafka.define_singleton_method(:closed?) { false }
+        recording_native_kafka.define_singleton_method(:with_inner) { |&block| block.call(handle) }
+        recording_native_kafka.define_singleton_method(:close) do |&block|
+          order << :closing
+          block.call(handle)
+          order << :destroyed
+        end
 
         Rdkafka::Config.error_callback = lambda do |error|
           assert(queue_destroyed)
-          refute(native_closed)
+          order << :reported
           errors << error
         end
 
-        described_class.finalizer(native_kafka, [FFI::MemoryPointer.new(:int)]).call
+        described_class.finalizer(recording_native_kafka, [FFI::MemoryPointer.new(:int)]).call
 
+        assert_equal([:closing, :reported, :destroyed], order)
         assert_equal(1, errors.size)
         assert_equal(:destroy, errors.first.code)
         assert_equal("Consumer close failed", errors.first.broker_message)
         assert_equal("rdkafka#consumer-1", errors.first.instance_name)
-        assert(native_closed)
       end
 
       it "reports through Bindings::ErrorCallback so a replaced callback gets the error" do
@@ -579,7 +585,7 @@ describe Rdkafka::Consumer do
         Rdkafka::Config.error_callback = ->(_error) { raise "callback failure" }
         Rdkafka::Config.logger.stubs(:error)
         Rdkafka::Config.logger.expects(:error).with(regexp_matches(/callback failure/))
-        native_kafka.expects(:close)
+        native_kafka.expects(:close).yields(inner)
 
         described_class.finalizer(native_kafka, []).call
       end
@@ -601,7 +607,7 @@ describe Rdkafka::Consumer do
       end
 
       it "does not raise without an error callback" do
-        native_kafka.expects(:close)
+        native_kafka.expects(:close).yields(inner)
 
         described_class.finalizer(native_kafka, []).call
       end
@@ -1426,6 +1432,33 @@ describe Rdkafka::Consumer do
       ).wait(max_wait_timeout_ms: 15_000)
 
       assert_equal(1, report.offsets.first[:offset])
+    end
+
+    context "when the request is never resolved" do
+      before { Rdkafka::Bindings.stubs(:rd_kafka_ListOffsets) }
+
+      it "fails its handle with destroy on close" do
+        handle = consumer.list_offsets({ topic => [{ partition: 0, offset: :latest }] })
+        consumer.close
+
+        error = assert_raises(Rdkafka::RdkafkaError) { handle.wait(max_wait_timeout_ms: 2_000) }
+
+        assert_equal(:destroy, error.code)
+      end
+    end
+
+    context "when the request was resolved but not waited for" do
+      it "keeps its result on close" do
+        producer.produce(topic: topic, payload: "p0a", partition: 0).wait
+
+        handle = consumer.list_offsets({ topic => [{ partition: 0, offset: :latest }] })
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 15
+        sleep(0.01) while handle.pending? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+
+        consumer.close
+
+        assert_equal(1, handle.wait(max_wait_timeout_ms: 2_000).offsets.first[:offset])
+      end
     end
   end
 
