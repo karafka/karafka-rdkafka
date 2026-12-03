@@ -170,6 +170,8 @@ module Rdkafka
         # A GC finalizer runs on whichever thread triggers the GC, which can be one that can never
         # close the handle (see `#ensure_closable!`). Ruby runs a finalizer once and drops what it
         # raises, so the close is handed to a thread that can finish it instead
+        next if closed?
+
         if closable_here?
           close
         else
