@@ -123,90 +123,101 @@ describe Rdkafka::Producer do
     it "raises when a topic config follows the default one" do
       producer.produce(topic: topic, payload: "payload").wait
 
-      expect do
+      error = assert_raises(Rdkafka::Config::ConfigError) do
         producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
-      end.to raise_error(Rdkafka::Config::ConfigError, error_message)
+      end
+
+      assert_match(error_message, error.message)
     end
 
     it "raises when the default topic config follows another one" do
       producer.produce(topic: topic, payload: "payload", topic_config: { acks: 1 }).wait
 
-      expect do
+      error = assert_raises(Rdkafka::Config::ConfigError) do
         producer.produce(topic: topic, payload: "payload")
-      end.to raise_error(Rdkafka::Config::ConfigError, error_message)
+      end
+
+      assert_match(error_message, error.message)
     end
 
     it "raises when two different topic configs are used" do
       producer.produce(topic: topic, payload: "payload", topic_config: { acks: 1 }).wait
 
-      expect do
+      error = assert_raises(Rdkafka::Config::ConfigError) do
         producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
-      end.to raise_error(Rdkafka::Config::ConfigError, error_message)
+      end
+
+      assert_match(error_message, error.message)
     end
 
     it "does not create a second topic handle when it raises" do
       producer.produce(topic: topic, payload: "payload").wait
 
-      allow(Rdkafka::Bindings).to receive(:rd_kafka_topic_new).and_call_original
+      Rdkafka::Bindings.expects(:rd_kafka_topic_new).never
 
-      expect do
+      assert_raises(Rdkafka::Config::ConfigError) do
         producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
-      end.to raise_error(Rdkafka::Config::ConfigError)
-
-      expect(Rdkafka::Bindings).not_to have_received(:rd_kafka_topic_new)
+      end
     end
 
     it "raises when a topic config follows a partition count lookup" do
       producer.partition_count(topic)
 
-      expect do
+      error = assert_raises(Rdkafka::Config::ConfigError) do
         producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
-      end.to raise_error(Rdkafka::Config::ConfigError, error_message)
+      end
+
+      assert_match(error_message, error.message)
     end
 
     it "raises when a topic config follows a metadata lookup" do
       producer.metadata(topic)
 
-      expect do
+      error = assert_raises(Rdkafka::Config::ConfigError) do
         producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
-      end.to raise_error(Rdkafka::Config::ConfigError, error_message)
+      end
+
+      assert_match(error_message, error.message)
     end
 
     context "when the partition count lookup fails" do
-      let!(:original_cache) { ::Rdkafka::Producer.partition_count_cache }
-
       before do
+        @original_cache = ::Rdkafka::Producer.partition_count_cache
         topic
         ::Rdkafka::Producer.partition_count_cache = Rdkafka::Producer::PartitionCountCache.new
       end
 
-      after { ::Rdkafka::Producer.partition_count_cache = original_cache }
+      after { ::Rdkafka::Producer.partition_count_cache = @original_cache }
 
       it "raises when a topic config follows a lookup of a missing topic" do
-        allow(::Rdkafka::Metadata).to receive(:new).and_raise(Rdkafka::RdkafkaError.new(3))
+        ::Rdkafka::Metadata.stubs(:new).raises(Rdkafka::RdkafkaError.new(3))
 
-        expect(producer.partition_count(topic)).to eq(Rdkafka::Bindings::RD_KAFKA_PARTITION_UA)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_PARTITION_UA, producer.partition_count(topic))
 
-        allow(::Rdkafka::Metadata).to receive(:new).and_call_original
+        ::Rdkafka::Metadata.unstub(:new)
 
-        expect do
+        error = assert_raises(Rdkafka::Config::ConfigError) do
           producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
-        end.to raise_error(Rdkafka::Config::ConfigError, error_message)
+        end
+
+        assert_match(error_message, error.message)
       end
 
       it "raises when a topic config follows a lookup that timed out" do
-        allow(::Rdkafka::Metadata).to receive(:new)
-          .and_raise(Rdkafka::RdkafkaError.new(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__TIMED_OUT))
+        ::Rdkafka::Metadata.stubs(:new)
+          .raises(Rdkafka::RdkafkaError.new(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__TIMED_OUT))
 
-        expect do
+        assert_raises(Rdkafka::Producer::PartitionCountError) do
           producer.partition_count(topic)
-        end.to raise_error(Rdkafka::Producer::PartitionCountError)
+        end
 
-        allow(::Rdkafka::Metadata).to receive(:new).and_call_original
+        ::Rdkafka::Metadata.unstub(:new)
 
-        expect do
+        error = assert_raises(Rdkafka::Config::ConfigError) do
           producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
-        end.to raise_error(Rdkafka::Config::ConfigError, error_message)
+        end
+
+        assert_match(error_message, error.message)
       end
     end
 
@@ -216,11 +227,13 @@ describe Rdkafka::Producer do
 
       report = producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 }).wait
 
-      expect(report.offset).to eq(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID)
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID, report.offset)
 
-      expect do
+      error = assert_raises(Rdkafka::Config::ConfigError) do
         producer.produce(topic: topic, payload: "payload")
-      end.to raise_error(Rdkafka::Config::ConfigError, error_message)
+      end
+
+      assert_match(error_message, error.message)
     end
 
     it "keeps the topic config when a partition count lookup follows it" do
@@ -229,11 +242,13 @@ describe Rdkafka::Producer do
 
       report = producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 }).wait
 
-      expect(report.offset).to eq(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID)
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID, report.offset)
 
-      expect do
+      error = assert_raises(Rdkafka::Config::ConfigError) do
         producer.produce(topic: topic, payload: "payload")
-      end.to raise_error(Rdkafka::Config::ConfigError, error_message)
+      end
+
+      assert_match(error_message, error.message)
     end
 
     it "accepts the same topic config again" do
@@ -241,7 +256,7 @@ describe Rdkafka::Producer do
 
       report = producer.produce(topic: topic, payload: "payload", topic_config: { acks: 1 }).wait
 
-      expect(report.offset).to be >= 0
+      assert_operator(report.offset, :>=, 0)
     end
 
     it "accepts different topic configs for different topics" do
@@ -249,17 +264,19 @@ describe Rdkafka::Producer do
 
       report = producer.produce(topic: other_topic, payload: "payload", topic_config: { acks: 0 }).wait
 
-      expect(report.offset).to eq(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID)
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID, report.offset)
     end
 
     it "accepts a valid topic config after an invalid one was rejected" do
-      expect do
+      error = assert_raises(Rdkafka::Config::ConfigError) do
         producer.produce(topic: topic, payload: "payload", topic_config: { invalid: "invalid" })
-      end.to raise_error(Rdkafka::Config::ConfigError, /invalid/)
+      end
+
+      assert_match(/invalid/, error.message)
 
       report = producer.produce(topic: topic, payload: "payload", topic_config: { acks: 1 }).wait
 
-      expect(report.offset).to be >= 0
+      assert_operator(report.offset, :>=, 0)
     end
 
     it "accepts a different topic config in a new producer" do
@@ -271,7 +288,7 @@ describe Rdkafka::Producer do
       begin
         report = other_producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 }).wait
 
-        expect(report.offset).to eq(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID, report.offset)
       ensure
         other_producer.close
       end
