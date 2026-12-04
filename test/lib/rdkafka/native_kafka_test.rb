@@ -1048,12 +1048,148 @@ describe Rdkafka::NativeKafka, "#close from a thread that already holds the acce
 
     assert_raises(ThreadError) { client.synchronize { client.close } }
 
-    # The raise leaves the handle running with `@closing` already set, so `#close` will not take it
-    # again. Destroying it here is not a detail of the example: a librdkafka instance still running
-    # when the process exits takes the process down with it, and a leaked one in a spec file does it
-    # to every other example in the same run.
-    client.synchronize { client.send(:teardown) }
+    # The raise comes before `@closing` is set, so a later close still destroys the handle
+    refute_predicate(client, :closed?)
+
+    client.close
 
     assert_predicate(client, :closed?)
+    assert_nil(client.instance_variable_get(:@inner))
+  end
+end
+
+# Separate describe block with real clients: a close from where it can never finish has to raise
+# before it changes anything, and a GC finalizer that runs there has to hand the close to a thread
+# that can finish it
+describe Rdkafka::NativeKafka, "#close from a caller that cannot finish it" do
+  describe "when called from inside #synchronize" do
+    let(:consumer) { rdkafka_consumer_config.consumer }
+    let(:native_kafka) { consumer.instance_variable_get(:@native_kafka) }
+
+    after { consumer.close unless consumer.closed? }
+
+    it "raises and leaves the handle open for a later close" do
+      error = assert_raises(ThreadError) { native_kafka.synchronize { native_kafka.close } }
+
+      assert_match(/holding its access lock/, error.message)
+      refute_predicate(native_kafka, :closed?)
+
+      native_kafka.close
+
+      assert_nil(native_kafka.instance_variable_get(:@inner))
+    end
+
+    # `Consumer#close` raises in its own `#synchronize_unless_closed`, before `NativeKafka#close`, so
+    # this covers the finalizer order in `Consumer#close`, not `#ensure_closable!`
+    it "keeps the consumer finalizer when Consumer#close raises there" do
+      closing = states("closing").starts_as("locked")
+      ObjectSpace.expects(:undefine_finalizer).with(consumer).once.when(closing.is("free"))
+
+      assert_raises(ThreadError) { native_kafka.synchronize { consumer.close } }
+
+      closing.become("free")
+      consumer.close
+
+      assert_predicate(consumer, :closed?)
+    end
+
+    # A GC triggered by an allocation inside the block would run the finalizer right here
+    it "hands a GC finalizer close there to a new thread" do
+      closer = nil
+
+      native_kafka.synchronize { closer = native_kafka.finalizer.call(nil) }
+
+      assert_kind_of(Thread, closer)
+      refute_nil(closer.join(10))
+      assert_nil(native_kafka.instance_variable_get(:@inner))
+    end
+  end
+
+  describe "when called from a callback on the polling thread" do
+    let(:producer) do
+      rdkafka_producer_config(
+        "bootstrap.servers": "127.0.0.1:9095",
+        "message.timeout.ms": 1_000
+      ).producer
+    end
+    let(:native_kafka) { producer.instance_variable_get(:@native_kafka) }
+
+    after { producer.close unless producer.closed? }
+
+    it "raises and leaves the handle open for a later close" do
+      errors = Queue.new
+      nk = native_kafka
+      closing = states("closing").starts_as("in_callback")
+      ObjectSpace.expects(:undefine_finalizer).with(producer).once.when(closing.is("outside"))
+
+      producer.delivery_callback = lambda do |_report|
+        producer.close
+        errors << nil
+      rescue => e
+        errors << e
+      end
+
+      producer.produce(topic: "produce_test_topic", payload: "payload")
+
+      error = errors.pop(timeout: 10)
+
+      assert_kind_of(ThreadError, error)
+      assert_match(/own polling thread/, error.message)
+      refute_predicate(nk, :closed?)
+      assert_predicate(nk.instance_variable_get(:@polling_thread), :alive?)
+
+      closing.become("outside")
+      producer.close
+
+      assert_nil(nk.instance_variable_get(:@inner))
+    end
+
+    # `#start` assigns `@polling_thread` only after the thread runs, so callbacks of its first poll
+    # can run before it is set; clearing it here recreates that window
+    it "recognises the polling thread before @polling_thread is assigned" do
+      errors = Queue.new
+      nk = native_kafka
+      polling_thread = nk.instance_variable_get(:@polling_thread)
+      nk.instance_variable_set(:@polling_thread, nil)
+
+      producer.delivery_callback = lambda do |_report|
+        producer.close
+        errors << nil
+      rescue => e
+        errors << e
+      end
+
+      producer.produce(topic: "produce_test_topic", payload: "payload")
+      error = errors.pop(timeout: 10)
+      nk.instance_variable_set(:@polling_thread, polling_thread)
+
+      assert_kind_of(ThreadError, error)
+      assert_match(/own polling thread/, error.message)
+      refute_predicate(nk, :closed?)
+    end
+
+    # A GC finalizer can run on whichever thread triggers the GC, so it is called here directly from
+    # a delivery callback, the way a GC on the polling thread would run it. A producer stays
+    # reachable from its polling thread (through the opaque), so in practice this is an admin's case
+    it "closes the handle when the GC finalizer runs there" do
+      results = Queue.new
+      nk = native_kafka
+      finalizer = nk.finalizer
+
+      producer.delivery_callback = lambda do |_report|
+        results << finalizer.call(nil)
+      rescue => e
+        results << e
+      end
+
+      producer.produce(topic: "produce_test_topic", payload: "payload")
+
+      closer = results.pop(timeout: 10)
+
+      assert_kind_of(Thread, closer)
+      refute_nil(closer.join(10))
+      assert_nil(nk.instance_variable_get(:@inner))
+      refute_predicate(nk.instance_variable_get(:@polling_thread), :alive?)
+    end
   end
 end

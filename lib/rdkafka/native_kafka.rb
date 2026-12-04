@@ -9,6 +9,10 @@ module Rdkafka
     # copying it on every call.
     DEFER_INTERRUPTS = { Object => :never }.compare_by_identity.freeze
 
+    # Thread variable through which a polling thread names the handle it polls, set before its first
+    # poll so `#on_polling_thread?` is right even before `@polling_thread` is assigned
+    POLLING_FOR = :rdkafka_native_kafka_polling_for
+
     # How long `#exclusively` waits between checks of the fast-path operations counter. It waits for
     # a fast-path operation for as long as that operation takes, because it can be as slow as the
     # native call it wraps: a `poll` with a large timeout, a blocking commit.
@@ -19,7 +23,7 @@ module Rdkafka
     # keeps waiting. The log is what makes a count that never drains diagnosable while it waits.
     EXCLUSIVE_WAIT_WARN = 30.0
 
-    private_constant :DEFER_INTERRUPTS, :EXCLUSIVE_WAIT_STEP, :EXCLUSIVE_WAIT_WARN
+    private_constant :DEFER_INTERRUPTS, :POLLING_FOR, :EXCLUSIVE_WAIT_STEP, :EXCLUSIVE_WAIT_WARN
 
     # Creates a new NativeKafka wrapper
     # @param inner [FFI::Pointer] pointer to the native Kafka handle
@@ -86,6 +90,9 @@ module Rdkafka
         if @run_polling_thread
           # Start thread to poll client for delivery callbacks, not used in consumer.
           @polling_thread = Thread.new do
+            # Before the first poll, whose callbacks can run before `@polling_thread` is assigned
+            Thread.current.thread_variable_set(POLLING_FOR, self)
+
             loop do
               @poll_mutex.synchronize do
                 Rdkafka::Bindings.rd_kafka_poll(@inner, @timeout_ms)
@@ -255,7 +262,20 @@ module Rdkafka
     # Returns a finalizer proc for closing this native Kafka handle
     # @return [Proc] finalizer proc
     def finalizer
-      ->(_) { close }
+      lambda do |_|
+        # A GC finalizer runs on whichever thread triggers the GC, which can be one that can never
+        # close the handle (see `#ensure_closable!`). Ruby runs a finalizer once and drops what it
+        # raises, so the close is handed to a thread that can finish it instead
+        next if closed?
+
+        if closable_here?
+          close
+        else
+          closer = Thread.new { close }
+          closer.name = "rdkafka.native_kafka#close"
+          closer
+        end
+      end
     end
 
     # Returns whether this native Kafka handle is closed or closing
@@ -345,6 +365,9 @@ module Rdkafka
     def close(object_id = nil, &block)
       return if closed?
 
+      # Before anything changes, so a close that can never finish leaves the handle as it was
+      ensure_closable!
+
       # A GC finalizer can run here from a trap context, where no mutex can be taken and no thread
       # can be waited for. There the handle is destroyed only if nothing is using it.
       unless blocking_allowed?
@@ -374,6 +397,39 @@ module Rdkafka
     end
 
     private
+
+    # Raises when the calling thread can never finish a close, before `#close` changes anything
+    #
+    # A close from inside `#synchronize` holds `@access_mutex`, which `#exclusively` cannot take
+    # again, and a close from a callback on the polling thread would have to join the thread it runs
+    # on. Both used to fail only after `@closing` was set and the polling thread was told to stop,
+    # leaving a handle that reports itself closed, so no later close (the GC finalizer included)
+    # ever destroyed it.
+    #
+    # @raise [ThreadError] when the calling thread cannot close this handle
+    def ensure_closable!
+      return if closable_here?
+
+      if @access_mutex.owned?
+        raise ThreadError, "cannot close the native handle while holding its access lock " \
+          "(from inside #synchronize); close it after the block returns"
+      end
+
+      raise ThreadError, "cannot close the native handle from a callback on its own polling " \
+        "thread; close it from another thread"
+    end
+
+    # Whether the calling thread can finish a close, see `#ensure_closable!`
+    # @return [Boolean]
+    def closable_here?
+      !@access_mutex.owned? && !on_polling_thread?
+    end
+
+    # Whether the calling thread is this handle's polling thread
+    # @return [Boolean]
+    def on_polling_thread?
+      Thread.current.thread_variable_get(POLLING_FOR).equal?(self)
+    end
 
     # Whether the calling thread can claim the handle: nothing owns it yet, or the thread that did
     # is gone. `false` means the handle has a background polling thread and is never claimed.
@@ -442,15 +498,12 @@ module Rdkafka
     # `ConditionVariable#wait` raise `ThreadError` instead of blocking. Asking the access mutex is
     # the only way to find out, and it costs one uncontended lock per close.
     #
-    # A `ThreadError` is also what a recursive close raises - a caller that holds the access mutex
-    # itself. That one is not a trap context and must keep raising, so it is answered before asking.
+    # A `ThreadError` is also what a recursive close would raise - a caller that holds the access
+    # mutex itself. `#ensure_closable!` raises for that one before this is asked, so a `ThreadError`
+    # here always means a trap context.
     #
     # @return [Boolean] whether the caller can block
     def blocking_allowed?
-      # Held by this very thread: `#exclusively` raises `ThreadError` here, as it always has, and
-      # treating that as a trap context would leave the handle open without telling anyone
-      return true if @access_mutex.owned?
-
       @access_mutex.synchronize { true }
     rescue ThreadError
       false

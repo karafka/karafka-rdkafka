@@ -137,8 +137,12 @@ module Rdkafka
     # Close this admin instance
     def close
       return if closed?
-      ObjectSpace.undefine_finalizer(self)
+
       @native_kafka.close
+
+      # Only once closed, so a close that raises keeps the finalizer (see `NativeKafka#close`)
+      ObjectSpace.undefine_finalizer(self)
+
       fail_unresolved_handles
       nil
     end

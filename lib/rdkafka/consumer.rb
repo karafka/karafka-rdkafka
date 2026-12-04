@@ -270,7 +270,6 @@ module Rdkafka
     # @return [nil]
     def close
       return if closed?
-      ObjectSpace.undefine_finalizer(self)
 
       close_response = nil
 
@@ -293,6 +292,10 @@ module Rdkafka
       self.class.report_close_error(@native_kafka, close_response) unless close_response.nil?
 
       @native_kafka.close
+
+      # Only once closed, so a close that raises keeps the finalizer (see `NativeKafka#close`)
+      ObjectSpace.undefine_finalizer(self)
+
       fail_unresolved_handles
       nil
     end
