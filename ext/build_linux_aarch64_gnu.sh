@@ -191,7 +191,7 @@ cd "$ZLIB_DIR"
 if [ ! -f "$ZLIB_PREFIX/lib/libz.a" ]; then
     log "Configuring and building zlib for ARM64..."
     make clean 2>/dev/null || true
-    export CFLAGS="-fPIC"
+    export CFLAGS="-fPIC -O2"
     ./configure --prefix="$ZLIB_PREFIX" --static
     make -j$(get_cpu_count)
     make install
@@ -216,7 +216,7 @@ cd "$ZSTD_DIR"
 if [ ! -f "$ZSTD_PREFIX/lib/libzstd.a" ]; then
     log "Building ZStd for ARM64..."
     make clean 2>/dev/null || true
-    make lib-mt CFLAGS="-fPIC" PREFIX="$ZSTD_PREFIX" -j$(get_cpu_count)
+    make lib-mt CFLAGS="-O3 -fPIC" PREFIX="$ZSTD_PREFIX" -j$(get_cpu_count)
     # Use standard install target - install-pc may not exist in all versions
     make install PREFIX="$ZSTD_PREFIX"
     log "ZStd built successfully"

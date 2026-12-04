@@ -67,6 +67,7 @@ module Rdkafka
     RD_KAFKA_RESP_ERR__NOENT = -156
     RD_KAFKA_RESP_ERR__FATAL = -150
     RD_KAFKA_RESP_ERR_NO_ERROR = 0
+    RD_KAFKA_RESP_ERR_TOPIC_EXCEPTION = 17
     RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH = 47
 
     # Buffer size for fatal error strings, matches librdkafka expectations
@@ -83,6 +84,16 @@ module Rdkafka
     RD_KAFKA_OFFSET_INVALID = -1001
 
     EMPTY_HASH = {}.freeze
+
+    # librdkafka can report two brokers under one name (e.g. "localhost:9093/bootstrap").
+    # json 3.x raises on a duplicate key unless allowed; the last value wins, as in json 2.x.
+    # The `allow_duplicate_key` parse option exists from json 2.13.0 (which only warns), so we
+    # pass it only where it is known
+    STATS_JSON_PARSE_OPTIONS = if Gem::Version.new(JSON::VERSION) >= Gem::Version.new("2.13.0")
+      { allow_duplicate_key: true }.freeze
+    else
+      EMPTY_HASH
+    end
 
     # FFI struct for size_t pointer wrapper
     class SizePtr < FFI::Struct
