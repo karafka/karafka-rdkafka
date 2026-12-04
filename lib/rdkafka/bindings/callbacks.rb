@@ -31,7 +31,7 @@ module Rdkafka
       statistics_callback = Rdkafka::Config.statistics_callback
 
       if statistics_callback
-        stats = JSON.parse(json)
+        stats = JSON.parse(json, **STATS_JSON_PARSE_OPTIONS)
 
         # If user requested statistics callbacks, we can use the statistics data to get the
         # partitions count for each topic when this data is published. That way we do not have
@@ -59,6 +59,14 @@ module Rdkafka
       end
 
       # Return 0 so librdkafka frees the json string
+      RD_KAFKA_RESP_ERR_NO_ERROR
+    rescue Exception => err
+      # Served from the polling thread (abort_on_exception = true), where an escaping exception
+      # crashes the process, or from a caller's thread that serves the handle's queue (the poll
+      # methods, `events_poll_nb_each` without a polling thread, `flush`, `close`), which would
+      # raise it to the caller through librdkafka's C frames.
+      Rdkafka::Config.logger.error("Unhandled exception: #{err.class} - #{err.message}")
+
       RD_KAFKA_RESP_ERR_NO_ERROR
     end
 

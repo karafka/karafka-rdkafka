@@ -21,10 +21,18 @@ class MockCluster
   # are tracked
   API_KEYS = {
     produce: 0,
+    list_offsets: 2,
     metadata: 3,
     offset_commit: 8,
     offset_fetch: 9,
+    leave_group: 13,
     share_group_heartbeat: 76
+  }.freeze
+
+  # Share group `share.auto.offset.reset` values
+  SHARE_GROUP_AUTO_OFFSET_RESETS = {
+    latest: 0,
+    earliest: 1
   }.freeze
 
   # Kafka protocol error codes, named as in `Rdkafka::RdkafkaError#code`
@@ -55,6 +63,7 @@ class MockCluster
     attach_function :rd_kafka_mock_request_api_key, %i[pointer], :int16
     attach_function :rd_kafka_mock_request_timestamp, %i[pointer], :int64
     attach_function :rd_kafka_mock_request_destroy_array, %i[pointer size_t], :void
+    attach_function :rd_kafka_mock_sharegroup_set_auto_offset_reset, %i[pointer int], :void
   end
 
   # @return [String] bootstrap servers of the cluster
@@ -95,6 +104,17 @@ class MockCluster
     )
 
     raise Rdkafka::RdkafkaError.new(response) unless response.zero?
+  end
+
+  # Sets where share groups without acknowledged records start reading, for the existing and
+  # the new share groups of the cluster
+  #
+  # @param reset [Symbol] `:latest` (the default) or `:earliest`
+  # @raise [KeyError] when the value is unknown
+  def share_group_auto_offset_reset=(reset)
+    Bindings.rd_kafka_mock_sharegroup_set_auto_offset_reset(
+      @cluster, SHARE_GROUP_AUTO_OFFSET_RESETS.fetch(reset)
+    )
   end
 
   # Fails the next requests of the given API with the given errors, one error per request, in
@@ -190,6 +210,24 @@ class MockCluster
     raise Rdkafka::RdkafkaError.new(error_code) unless error_code.zero?
 
     base_offset
+  end
+
+  # Waits until the cluster received a tracked request of the given API
+  #
+  # @param api [Symbol] request API, a key of `API_KEYS`
+  # @param timeout_in_seconds [Numeric] how long to wait
+  # @return [Boolean] whether such a request arrived in time
+  # @raise [KeyError] when the API is unknown
+  def wait_for_request(api, timeout_in_seconds: 5)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout_in_seconds
+
+    while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      return true unless request_timestamps(api).empty?
+
+      sleep(0.05)
+    end
+
+    false
   end
 
   # @param settings [Hash] extra client settings

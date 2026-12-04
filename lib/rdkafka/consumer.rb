@@ -16,9 +16,16 @@ module Rdkafka
     include Helpers::OAuth
     include Helpers::Metadata
     include Helpers::ListOffsets
+    include Helpers::HandleTracking
+    include Helpers::MessageBuildError
 
     # Reason passed to the error callback when closing the consumer fails
     CLOSE_ERROR_REASON = "Consumer close failed"
+
+    # Frozen result of a batch poll that got no messages
+    EMPTY_BATCH = [].freeze
+
+    private_constant :EMPTY_BATCH
 
     # @private
     # @param native_kafka [NativeKafka] wrapper around the native Kafka consumer handle
@@ -30,6 +37,13 @@ module Rdkafka
       @consumer_queue_holder = []
       # Set under the native access lock once `rd_kafka_consumer_close` ran
       @consumer_closed = false
+      setup_handle_tracking
+      # Set lazily, assigned here so that the lazy setters do not add object shapes
+      @name = nil
+      @isolation_level = nil
+      @consumer_queue = nil
+      @batch_buffer = nil
+      @batch_buffer_size = nil
 
       # Makes sure the consumer is closed (consumer queue destroyed and native client destroyed)
       # before it gets GCed by Ruby.
@@ -53,18 +67,18 @@ module Rdkafka
         proc do
           next if native_kafka.closed?
 
-          close_response = nil
-
-          native_kafka.synchronize do |inner|
+          # All of it has to happen inside `NativeKafka#close`, because that is the one path that
+          # also works when a GC finalizer runs in a trap context, where no mutex can be taken. The
+          # error is reported from inside the block because that is the last moment the handle is
+          # still alive to be reported through.
+          native_kafka.close do |inner|
             close_response = Rdkafka::Bindings.rd_kafka_consumer_close(inner)
 
             queue = queue_holder[0]
             Rdkafka::Bindings.rd_kafka_queue_destroy(queue) if queue
+
+            report_close_error(native_kafka, close_response)
           end
-
-          report_close_error(native_kafka, close_response)
-
-          native_kafka.close
         end
       end
 
@@ -279,6 +293,8 @@ module Rdkafka
       self.class.report_close_error(@native_kafka, close_response) unless close_response.nil?
 
       @native_kafka.close
+      fail_unresolved_handles
+      nil
     end
 
     # Whether this consumer has closed
@@ -724,6 +740,10 @@ module Rdkafka
         )
       end
 
+      if native_topic.null?
+        raise Rdkafka::RdkafkaError.new(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_TOPIC_EXCEPTION)
+      end
+
       response = Rdkafka::Bindings.rd_kafka_seek(
         native_topic,
         partition,
@@ -950,17 +970,19 @@ module Rdkafka
     # rather than raised, so callers receive the complete batch - both messages and errors -
     # and can decide how to handle each. This is particularly useful when multiple partitions
     # signal EOF simultaneously: all signals appear in the returned array rather than only
-    # the first one being raised and the rest silently discarded.
+    # the first one being raised and the rest silently discarded. A message that cannot be built
+    # (e.g. its headers cannot be read) also comes inline as an {RdkafkaError} whose `details`
+    # hold its `topic`, `partition` and `offset`.
     #
     # @param timeout_ms [Integer] Timeout waiting for the first message (-1 for infinite)
     # @param max_items [Integer] Maximum number of messages to return per call
-    # @return [Array<Message, RdkafkaError>] Batch of messages and/or error events in arrival order
+    # @return [Array<Message, RdkafkaError>] Batch of messages and/or error events in arrival order,
+    #   or a frozen empty array when there are none
     # @raise [ClosedConsumerError] When called on a closed consumer
     def poll_batch(timeout_ms, max_items: 100)
       closed_consumer_check(__method__)
 
       buffer = batch_buffer(max_items)
-      results = []
 
       count = @native_kafka.with_inner do |_inner|
         Rdkafka::Bindings.rd_kafka_consume_batch_queue(
@@ -971,8 +993,9 @@ module Rdkafka
         )
       end
 
-      return results if count <= 0
+      return EMPTY_BATCH if count <= 0
 
+      results = []
       i = 0
       begin
         while i < count
@@ -1001,7 +1024,7 @@ module Rdkafka
               # A message that fails to build (e.g. a header read error) is surfaced inline as an
               # error event rather than discarding the whole batch - including the messages already
               # built - and raising, which silently lost them once their offsets had been stored.
-              results << e
+              results << message_build_error(native_message, e)
             end
           ensure
             Rdkafka::Bindings.rd_kafka_message_destroy(ptr)
@@ -1027,7 +1050,8 @@ module Rdkafka
     # @param timeout_ms [Integer] Timeout waiting for the first message
     #   (default: 0 for non-blocking)
     # @param max_items [Integer] Maximum number of messages to return per call
-    # @return [Array<Message, RdkafkaError>] Batch of messages and/or error events in arrival order
+    # @return [Array<Message, RdkafkaError>] Batch of messages and/or error events in arrival order,
+    #   or a frozen empty array when there are none
     # @raise [ClosedConsumerError] When called on a closed consumer
     # @note Since the GVL is not released, a non-zero timeout_ms will block all Ruby
     #   threads/fibers for the duration. Use {#poll_batch} if you need a blocking wait.
@@ -1037,7 +1061,6 @@ module Rdkafka
       closed_consumer_check(__method__)
 
       buffer = batch_buffer(max_items)
-      results = []
 
       count = @native_kafka.with_inner do |_inner|
         Rdkafka::Bindings.rd_kafka_consume_batch_queue_nb(
@@ -1048,8 +1071,9 @@ module Rdkafka
         )
       end
 
-      return results if count <= 0
+      return EMPTY_BATCH if count <= 0
 
+      results = []
       i = 0
       begin
         while i < count
@@ -1078,7 +1102,7 @@ module Rdkafka
               # A message that fails to build (e.g. a header read error) is surfaced inline as an
               # error event rather than discarding the whole batch - including the messages already
               # built - and raising, which silently lost them once their offsets had been stored.
-              results << e
+              results << message_build_error(native_message, e)
             end
           ensure
             Rdkafka::Bindings.rd_kafka_message_destroy(ptr)
@@ -1239,26 +1263,6 @@ module Rdkafka
       else
         err
       end
-    end
-
-    # Rebuilds an error raised while building a message with that message's topic, partition and
-    # offset. librdkafka has already advanced past the message (and may have stored its offset), so
-    # the caller needs them to seek back.
-    # @param native_message [Rdkafka::Bindings::Message] the native message that failed to build
-    # @param error [RdkafkaError] the error raised while building it
-    # @return [RdkafkaError]
-    def message_build_error(native_message, error)
-      Rdkafka::RdkafkaError.new(
-        error.rdkafka_response,
-        error.message_prefix,
-        broker_message: error.broker_message,
-        details: {
-          topic: Rdkafka::Bindings.rd_kafka_topic_name(native_message[:rkt]),
-          partition: native_message[:partition],
-          offset: native_message[:offset]
-        }.freeze,
-        instance_name: error.instance_name
-      )
     end
 
     # Returns a reusable FFI buffer for batch polling, growing if needed
