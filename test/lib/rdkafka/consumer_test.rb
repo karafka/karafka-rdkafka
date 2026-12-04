@@ -791,17 +791,20 @@ describe Rdkafka::Consumer do
           end
         end
 
-        # Lets the late closer finish before the first one closes the native client
+        # Lets the late closer finish once the first one leaves the access lock, before it closes
+        # the native client. Not from `report_close_error`, which runs under that lock
         late_closer_wait = Module.new do
-          define_method(:report_close_error) do |*args|
-            closers.first.join if state[:active]
+          define_method(:synchronize_unless_closed) do |*args, &block|
+            result = super(*args, &block)
+            closers.first&.join if state[:active] && !Thread.current.equal?(closers.first)
 
-            super(*args)
+            result
           end
         end
 
         Rdkafka::Bindings.singleton_class.prepend(close_counter)
-        described_class.singleton_class.prepend(late_closer_wait)
+        # On this consumer's handle only, so no other test sees it
+        current_consumer.instance_variable_get(:@native_kafka).singleton_class.prepend(late_closer_wait)
       end
 
       after { close_state[:active] = false }
