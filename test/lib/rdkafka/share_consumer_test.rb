@@ -288,13 +288,15 @@ describe Rdkafka::ShareConsumer do
       let(:threads_count) { 16 }
 
       it "closes once the threads are done" do
+        # Builds the consumer before the threads start: `let` is not thread-safe
+        consumer = share_consumer
         barrier = Queue.new
         stop = false
 
         threads = Array.new(threads_count) do
           Thread.new do
             barrier.pop
-            share_consumer.events_poll_nb(0) until stop
+            consumer.events_poll_nb(0) until stop
           end
         end
 
@@ -303,10 +305,10 @@ describe Rdkafka::ShareConsumer do
         stop = true
         threads.each(&:join)
 
-        closer = Thread.new { share_consumer.close }
+        closer = Thread.new { consumer.close }
 
-        expect(closer.join(5)).not_to be_nil
-        expect(share_consumer.closed?).to be true
+        refute_nil(closer.join(5))
+        assert_same(true, consumer.closed?)
       end
     end
 
