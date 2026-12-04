@@ -7,9 +7,9 @@ module Rdkafka
     # The librdkafka Admin API is handle-agnostic: `rd_kafka_ListOffsets()` can be issued on any
     # `rd_kafka_t` instance regardless of its type, so this Ruby-level implementation is identical
     # for admin and consumer clients. Includers must provide a private `#closed_check(method)`
-    # that raises their own `Closed*Error`, and must have the background event callback
-    # registered on their native config (see `Config#admin` and `Config#consumer`) so the result
-    # event is dispatched back to the returned handle.
+    # that raises their own `Closed*Error`, must include {HandleTracking}, and must have the
+    # background event callback registered on their native config (see `Config#admin` and
+    # `Config#consumer`) so the result event is dispatched back to the returned handle.
     module ListOffsets
       # Queries partition offsets by specification (earliest, latest, max_timestamp, or by
       # timestamp) without requiring a consumer group.
@@ -99,7 +99,7 @@ module Rdkafka
           Rdkafka::Bindings.rd_kafka_AdminOptions_set_isolation_level(admin_options_ptr, isolation_level)
         end
 
-        Admin::ListOffsetsHandle.register(handle)
+        register_handle(handle)
         Rdkafka::Bindings.rd_kafka_AdminOptions_set_opaque(admin_options_ptr, handle.to_ptr)
 
         begin

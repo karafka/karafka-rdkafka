@@ -6,6 +6,7 @@ module Rdkafka
     include Helpers::OAuth
     include Helpers::Metadata
     include Helpers::ListOffsets
+    include Helpers::HandleTracking
 
     class << self
       # Allows us to retrieve librdkafka errors with descriptions
@@ -55,6 +56,7 @@ module Rdkafka
     # @param native_kafka [NativeKafka] wrapper around the native Kafka handle
     def initialize(native_kafka)
       @native_kafka = native_kafka
+      setup_handle_tracking
 
       # Makes sure, that native kafka gets closed before it gets GCed by Ruby
       ObjectSpace.define_finalizer(self, native_kafka.finalizer)
@@ -137,6 +139,8 @@ module Rdkafka
       return if closed?
       ObjectSpace.undefine_finalizer(self)
       @native_kafka.close
+      fail_unresolved_handles
+      nil
     end
 
     # Whether this admin has closed
@@ -218,7 +222,7 @@ module Rdkafka
       create_topic_handle = CreateTopicHandle.new
       create_topic_handle[:pending] = true
       create_topic_handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      CreateTopicHandle.register(create_topic_handle)
+      register_handle(create_topic_handle)
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(inner, Rdkafka::Bindings::RD_KAFKA_ADMIN_OP_CREATETOPICS)
       end
@@ -273,7 +277,7 @@ module Rdkafka
     #   or aborted; retry on this code
     # @return [ListConsumerGroupOffsetsHandle] handle that can be used to wait for the result
     # @raise [RdkafkaError] when listing the offsets fails
-    def list_consumer_group_offsets(group_id, topic_partition_list = nil, require_stable_offsets: false)
+    def list_consumer_group_offsets(group_id, topic_partition_list: nil, require_stable_offsets: false)
       closed_admin_check(__method__)
 
       native_tpl = topic_partition_list&.to_native_tpl
@@ -400,7 +404,7 @@ module Rdkafka
       delete_groups_handle = DeleteGroupsHandle.new
       delete_groups_handle[:pending] = true
       delete_groups_handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      DeleteGroupsHandle.register(delete_groups_handle)
+      register_handle(delete_groups_handle)
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(inner, Rdkafka::Bindings::RD_KAFKA_ADMIN_OP_DELETETOPICS)
       end
@@ -501,7 +505,7 @@ module Rdkafka
       handle = DeleteRecordsHandle.new
       handle[:pending] = true
       handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      DeleteRecordsHandle.register(handle)
+      register_handle(handle)
 
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(inner, Rdkafka::Bindings::RD_KAFKA_ADMIN_OP_DELETERECORDS)
@@ -565,7 +569,7 @@ module Rdkafka
       handle = ListConsumerGroupsHandle.new
       handle[:pending] = true
       handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      ListConsumerGroupsHandle.register(handle)
+      register_handle(handle)
 
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(
@@ -624,7 +628,7 @@ module Rdkafka
       handle = DescribeClusterHandle.new
       handle[:pending] = true
       handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      DescribeClusterHandle.register(handle)
+      register_handle(handle)
 
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(
@@ -697,7 +701,7 @@ module Rdkafka
       handle = DescribeTopicsHandle.new
       handle[:pending] = true
       handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      DescribeTopicsHandle.register(handle)
+      register_handle(handle)
 
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(
@@ -786,7 +790,7 @@ module Rdkafka
       handle = DescribeConsumerGroupsHandle.new
       handle[:pending] = true
       handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      DescribeConsumerGroupsHandle.register(handle)
+      register_handle(handle)
 
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(
@@ -854,7 +858,7 @@ module Rdkafka
       delete_topic_handle = DeleteTopicHandle.new
       delete_topic_handle[:pending] = true
       delete_topic_handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      DeleteTopicHandle.register(delete_topic_handle)
+      register_handle(delete_topic_handle)
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(inner, Rdkafka::Bindings::RD_KAFKA_ADMIN_OP_DELETETOPICS)
       end
@@ -940,7 +944,7 @@ module Rdkafka
         create_partitions_handle = CreatePartitionsHandle.new
         create_partitions_handle[:pending] = true
         create_partitions_handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-        CreatePartitionsHandle.register(create_partitions_handle)
+        register_handle(create_partitions_handle)
         admin_options_ptr = Rdkafka::Bindings.rd_kafka_AdminOptions_new(inner, Rdkafka::Bindings::RD_KAFKA_ADMIN_OP_CREATEPARTITIONS)
         Rdkafka::Bindings.rd_kafka_AdminOptions_set_opaque(admin_options_ptr, create_partitions_handle.to_ptr)
 
@@ -1044,7 +1048,7 @@ module Rdkafka
       create_acl_handle = CreateAclHandle.new
       create_acl_handle[:pending] = true
       create_acl_handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      CreateAclHandle.register(create_acl_handle)
+      register_handle(create_acl_handle)
 
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(inner, Rdkafka::Bindings::RD_KAFKA_ADMIN_OP_CREATEACLS)
@@ -1148,7 +1152,7 @@ module Rdkafka
       delete_acl_handle = DeleteAclHandle.new
       delete_acl_handle[:pending] = true
       delete_acl_handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      DeleteAclHandle.register(delete_acl_handle)
+      register_handle(delete_acl_handle)
 
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(inner, Rdkafka::Bindings::RD_KAFKA_ADMIN_OP_DELETEACLS)
@@ -1245,7 +1249,7 @@ module Rdkafka
       describe_acl_handle = DescribeAclHandle.new
       describe_acl_handle[:pending] = true
       describe_acl_handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      DescribeAclHandle.register(describe_acl_handle)
+      register_handle(describe_acl_handle)
 
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(inner, Rdkafka::Bindings::RD_KAFKA_ADMIN_OP_DESCRIBEACLS)
@@ -1331,7 +1335,7 @@ module Rdkafka
           raise Rdkafka::Config::ConfigError.new("rd_kafka_AdminOptions_new was NULL")
         end
 
-        DescribeConfigsHandle.register(handle)
+        register_handle(handle)
         registered = true
         Rdkafka::Bindings.rd_kafka_AdminOptions_set_opaque(admin_options_ptr, handle.to_ptr)
 
@@ -1452,7 +1456,7 @@ module Rdkafka
           raise Rdkafka::Config::ConfigError.new("rd_kafka_AdminOptions_new was NULL")
         end
 
-        IncrementalAlterConfigsHandle.register(handle)
+        register_handle(handle)
         registered = true
         Rdkafka::Bindings.rd_kafka_AdminOptions_set_opaque(admin_options_ptr, handle.to_ptr)
 
@@ -1566,7 +1570,7 @@ module Rdkafka
 
       handle[:pending] = true
       handle[:response] = Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
-      handle.class.register(handle)
+      register_handle(handle)
 
       admin_options_ptr = @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_AdminOptions_new(inner, admin_op)
