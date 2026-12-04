@@ -7,6 +7,9 @@
 > [!NOTE]
 > **Karafka-Rdkafka** is a fork of the [rdkafka-ruby](https://github.com/karafka/rdkafka-ruby) gem, specifically maintained for the [Karafka ecosystem](https://karafka.io). This fork exists to provide Karafka-specific patches and optimizations that are not generic enough for inclusion in the upstream rdkafka-ruby library.
 
+> [!WARNING]
+> **This gem is not meant to be used outside of the Karafka ecosystem.** It is a dependency of [Karafka](https://github.com/karafka/karafka), [WaterDrop](https://github.com/karafka/waterdrop) and their companion gems, not a general-purpose Kafka client. Its API follows what these gems need and can change in any release, a patch release included, without a deprecation period. Use Karafka or WaterDrop, or [rdkafka-ruby](https://github.com/karafka/rdkafka-ruby) for a standalone Kafka client.
+
 ---
 
 ## Why This Fork Exists
@@ -41,7 +44,11 @@ However, until such integration is possible, this fork ensures that Karafka user
 
 ### If You're Using Standalone rdkafka
 
-You should use the [original rdkafka-ruby gem](https://github.com/karafka/rdkafka-ruby) for general Kafka client needs. This fork is specifically designed for Karafka and may not be suitable for other use cases.
+You should use the [original rdkafka-ruby gem](https://github.com/karafka/rdkafka-ruby) for general Kafka client needs. This fork is specifically designed for Karafka and is not supported for other use cases: depending on it directly means its API can change under you in any release.
+
+### API Stability and the Changelog
+
+The supported users of this gem are the Karafka ecosystem gems, which are released together with it. A change to a method signature or a return value is made together with the matching change in those gems, and the changelog marks it **[Breaking]** only when it breaks a released version of one of them. Changes that only affect code calling this gem directly are listed as **[Change]**.
 
 ### Reporting Issues
 
@@ -79,10 +86,10 @@ Contributions should generally be made to the upstream [rdkafka-ruby repository]
 | 0.19.x (2025-01-20) | 2.8.0  (2025-01-07)  | yes |
 | 0.18.0 (2024-11-26) | 2.6.1  (2024-11-18)  | yes |
 | 0.17.4 (2024-09-02) | 2.5.3  (2024-09-02)  | yes |
-| 0.17.0 (2024-08-01) | 2.5.0  (2024-07-10)  | yes |
-| 0.16.0 (2024-06-13) | 2.4.0  (2024-05-07)  | no  |
-| 0.15.0 (2023-12-03) | 2.3.0  (2023-10-25)  | no  |
-| 0.14.0 (2023-11-21) | 2.2.0  (2023-07-12)  | no  |
+| 0.17.0 (2024-07-21) | 2.5.0  (2024-07-10)  | yes |
+| 0.16.0 (2024-06-17) | 2.4.0  (2024-05-07)  | no  |
+| 0.15.0 (2024-04-26) | 2.3.0  (2023-10-25)  | no  |
+| 0.14.0 (2023-11-17) | 2.2.0  (2023-07-12)  | no  |
 | 0.13.0 (2023-07-24) | 2.0.2  (2023-01-20)  | no  |
 | 0.12.0 (2022-06-17) | 1.9.0  (2022-06-16)  | no  |
 | 0.11.0 (2021-11-17) | 1.8.2  (2021-10-18)  | no  |
