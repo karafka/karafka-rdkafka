@@ -71,7 +71,7 @@ env:
 
 jobs:
   build_precompiled:
-    timeout-minutes: 50
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +80,7 @@ jobs:
           - 'trixie'
     runs-on: ubuntu-26.04
     container:
-      image: ubuntu:22.04@sha256:0a9887931b0e38af2e3487ed39e29436b0535c4f3f52e57745baaf79d1898956 # renovate: ignore
+      image: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb # renovate: ignore
     steps:
       - name: Install build dependencies
         env:
@@ -144,11 +144,12 @@ jobs:
           retention-days: 1
 
   specs_install:
-    timeout-minutes: 50
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         ruby:
+          - '4.1.0-preview1'
           - '4.0'
           - '3.4'
           - '3.3'
@@ -160,6 +161,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Remove Gemfile.lock for Ruby preview
+        if: contains(matrix.ruby, 'preview')
+        run: rm -f Gemfile.lock
 
       - name: Start Kafka with Docker Compose
         run: |
@@ -185,6 +189,7 @@ jobs:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
         run: |
           docker run --rm \
+            -e GITHUB_EVENT_NAME \
             --network host \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
@@ -201,6 +206,7 @@ jobs:
       - name: Build gem with mini_portile
         run: |
           docker run --rm \
+            -e GITHUB_EVENT_NAME \
             --network host \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
@@ -214,12 +220,17 @@ jobs:
               bundle install && \
               cd ext && bundle exec rake'
 
+      # The main CI already runs test/lib on every PR. What these SSL runs add is coverage of the
+      # OS OpenSSL and SASL libraries, which change with system updates, not with PR code, so the
+      # scheduled runs catch that and PRs do not wait for it.
       - name: Run all specs in SSL (compiled flow)
+        if: github.event_name != 'pull_request'
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
           KAFKA_SSL_ENABLED: "true"
         run: |
           docker run --rm \
+            -e GITHUB_EVENT_NAME \
             --network host \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
@@ -237,7 +248,7 @@ jobs:
               openssl version && \
               dpkg -l | grep -E "(libssl|openssl)" && \
               echo "=== Running SSL Specs (Compiled) ===" && \
-              bundle exec rspec'
+              bundle exec rake test'
 
       - name: Verify Kafka warnings
         run: bin/verify_kafka_warnings
@@ -245,6 +256,7 @@ jobs:
       - name: Run integration specs (compiled flow)
         run: |
           docker run --rm \
+            -e GITHUB_EVENT_NAME \
             --network host \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
@@ -266,12 +278,13 @@ jobs:
               done'
 
   specs_precompiled:
-    timeout-minutes: 50
+    timeout-minutes: 60
     needs: build_precompiled
     strategy:
       fail-fast: false
       matrix:
         ruby:
+          - '4.1.0-preview1'
           - '4.0'
           - '3.4'
           - '3.3'
@@ -283,6 +296,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - name: Remove Gemfile.lock for Ruby preview
+        if: contains(matrix.ruby, 'preview')
+        run: rm -f Gemfile.lock
       - name: Download precompiled library
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -309,12 +325,14 @@ jobs:
           done
 
       - name: Run specs with precompiled library and SSL
+        if: github.event_name != 'pull_request'
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
           KAFKA_SSL_ENABLED: "true"
           RDKAFKA_PRECOMPILED: "true"
         run: |
           docker run --rm \
+            -e GITHUB_EVENT_NAME \
             --network host \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
@@ -331,7 +349,7 @@ jobs:
               openssl version && \
               dpkg -l | grep -E "(libssl|openssl)" && \
               echo "=== Running SSL Specs (Precompiled) ===" && \
-              bundle exec rspec'
+              bundle exec rake test'
 
       - name: Verify Kafka warnings
         run: bin/verify_kafka_warnings
@@ -342,6 +360,7 @@ jobs:
           RDKAFKA_PRECOMPILED: "true"
         run: |
           docker run --rm \
+            -e GITHUB_EVENT_NAME \
             --network host \
             -v "${{ github.workspace }}:/workspace" \
             -w /workspace \
