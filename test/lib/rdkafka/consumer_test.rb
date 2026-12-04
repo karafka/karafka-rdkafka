@@ -3066,6 +3066,66 @@ describe Rdkafka::Consumer do
       assert_same(fake_message, results[1])
     end
 
+    it "gives each thread its own batch buffer, reusing and growing it within the thread" do
+      state = { active: true }
+      buffers = []
+
+      # Mocha cannot call through to the real method and a prepended module cannot be removed,
+      # so this records only while this test runs
+      Rdkafka::Bindings.singleton_class.prepend(
+        Module.new do
+          define_method(:rd_kafka_consume_batch_queue) do |queue, timeout, buffer, max|
+            buffers << buffer if state[:active]
+            super(queue, timeout, buffer, max)
+          end
+        end
+      )
+
+      begin
+        consumer.poll_batch(0, max_items: 10)
+        consumer.poll_batch(0, max_items: 5)
+        Thread.new { consumer.poll_batch(0, max_items: 10) }.join
+        consumer.poll_batch(0, max_items: 20)
+      ensure
+        state[:active] = false
+      end
+
+      assert_equal(buffers[0].address, buffers[1].address)
+      refute_equal(buffers[0].address, buffers[2].address)
+      assert_operator(buffers[3].size, :>=, 20 * FFI::Pointer.size)
+    end
+
+    it "takes one consumer queue reference when threads race the first poll" do
+      state = { active: true }
+      calls = 0
+
+      # Mocha cannot call through to the real method and a prepended module cannot be removed,
+      # so this counts only while this test runs
+      Rdkafka::Bindings.singleton_class.prepend(
+        Module.new do
+          define_method(:rd_kafka_queue_get_consumer) do |inner|
+            if state[:active]
+              calls += 1
+              sleep(0.05)
+            end
+
+            super(inner)
+          end
+        end
+      )
+
+      # Minitest's let is not thread-safe: build the consumer here, not in the racing threads
+      racing_consumer = consumer
+
+      begin
+        Array.new(5) { Thread.new { racing_consumer.poll_batch(0) } }.each(&:join)
+      ensure
+        state[:active] = false
+      end
+
+      assert_equal(1, calls)
+    end
+
     context "when consumer is closed" do
       before { consumer.close }
 
