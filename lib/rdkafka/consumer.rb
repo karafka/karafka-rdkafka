@@ -85,9 +85,10 @@ module Rdkafka
       # Reports a failed `rd_kafka_consumer_close` (e.g. of a fatally-errored consumer) through
       # {Bindings::ErrorCallback}, the same path as errors emitted by librdkafka, so it reaches
       # {Config.error_callback} in the shape the callback expects (libraries such as karafka-core
-      # replace `ErrorCallback`). It runs after the close, but before the native client is
-      # destroyed, as the callback reads the client name and fatal error from it. Close runs during
-      # shutdown and from the GC finalizer, so the error is reported, never raised.
+      # replace `ErrorCallback`). It runs under the access lock of the close, after the native
+      # close but before the native client is destroyed, so a concurrent closer cannot destroy the
+      # client the callback reads the client name and fatal error from. Close runs during shutdown
+      # and from the GC finalizer, so the error is reported, never raised.
       #
       # @private
       # @param native_kafka [NativeKafka] the wrapped native client
@@ -272,8 +273,6 @@ module Rdkafka
       return if closed?
       ObjectSpace.undefine_finalizer(self)
 
-      close_response = nil
-
       # The handle stays open until `NativeKafka#close`, so a late or retried closer can get here
       # after the native consumer was already closed
       @native_kafka.synchronize_unless_closed do |inner|
@@ -288,9 +287,11 @@ module Rdkafka
         end
 
         @consumer_closed = true
-      end
 
-      self.class.report_close_error(@native_kafka, close_response) unless close_response.nil?
+        # Under the access lock, so a late closer cannot destroy the native client the report
+        # reads the client name from
+        self.class.report_close_error(@native_kafka, close_response)
+      end
 
       @native_kafka.close
       fail_unresolved_handles
