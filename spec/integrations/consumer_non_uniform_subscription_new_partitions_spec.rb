@@ -24,8 +24,8 @@ BOOTSTRAP = "localhost:9092"
 TOPIC_A = "it-non-uniform-new-partitions-a-#{SecureRandom.hex(6)}"
 TOPIC_B = "it-non-uniform-new-partitions-b-#{SecureRandom.hex(6)}"
 GROUP_ID = "it-non-uniform-new-partitions-#{SecureRandom.hex(6)}"
-# 12x the metadata refresh interval
-ASSIGNMENT_TIMEOUT = 60
+REFRESH_INTERVAL_MS = 5_000
+ASSIGNMENT_TIMEOUT = REFRESH_INTERVAL_MS * 12 / 1_000
 
 def now
   Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -74,7 +74,7 @@ begin
     "bootstrap.servers": BOOTSTRAP,
     "group.id": GROUP_ID,
     "auto.offset.reset": "earliest",
-    "topic.metadata.refresh.interval.ms": 5_000
+    "topic.metadata.refresh.interval.ms": REFRESH_INTERVAL_MS
   }
 
   # The first member of an empty group becomes its leader and stays the leader on rejoins
