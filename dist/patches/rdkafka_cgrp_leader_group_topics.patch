@@ -3,8 +3,9 @@
 # Upstream: https://github.com/confluentinc/librdkafka/pull/5690 (head 25c048016d93714763622e2befb8cf65befb4ab2)
 # Issue: https://github.com/confluentinc/librdkafka/issues/4533
 # Differs from upstream: the leader takes the baseline of the group-wide partition counts from the
-# metadata its assignor used (not from the next metadata update) and ignores racks when it
-# compares them, so partitions added while the group rebalances still trigger a rejoin.
+# metadata its assignor used (not from the next metadata update), skips `topic.blacklist`
+# matches like the group-wide check does and ignores racks when it compares them, so partitions
+# added while the group rebalances still trigger a rejoin.
 # Drop this patch once a librdkafka release includes that pull request and handles that case.
 #
 --- librdkafka_2.16.0/src/rdkafka_cgrp.c
@@ -40,7 +41,7 @@
   * @brief Run group assignment.
   */
  static void rd_kafka_cgrp_assignor_run(rd_kafka_cgrp_t *rkcg,
-@@ -2121,6 +2138,40 @@ static void rd_kafka_cgrp_assignor_run(r
+@@ -2121,6 +2138,46 @@ static void rd_kafka_cgrp_assignor_run(r
                       rkcg->rkcg_group_id->str, rkas->rkas_protocol_name->str,
                       member_cnt);
  
@@ -59,7 +60,13 @@
 +                        const rd_kafka_metadata_topic_t *mdt =
 +                            &metadata->metadata.topics[i];
 +
++                        /* Same topics as rd_kafka_metadata_topic_filter()
++                         * gives the group-wide check. */
 +                        if (mdt->err ||
++                            (rkcg->rkcg_rk->rk_conf.topic_blacklist &&
++                             rd_kafka_pattern_match(
++                                 rkcg->rkcg_rk->rk_conf.topic_blacklist,
++                                 mdt->topic)) ||
 +                            !rd_kafka_topic_partition_list_find(
 +                                rkcg->rkcg_group_leader.group_topics,
 +                                mdt->topic, RD_KAFKA_PARTITION_UA))
@@ -81,7 +88,7 @@
          if (rkas->rkas_protocol == RD_KAFKA_REBALANCE_PROTOCOL_COOPERATIVE)
                  rd_kafka_cooperative_protocol_adjust_assignment(rkcg, members,
                                                                  member_cnt);
-@@ -2459,6 +2510,32 @@ static void rd_kafka_cgrp_handle_JoinGro
+@@ -2459,6 +2516,32 @@ static void rd_kafka_cgrp_handle_JoinGro
                  rkcg->rkcg_group_leader.members    = members;
                  rkcg->rkcg_group_leader.member_cnt = sub_cnt;
  
@@ -114,7 +121,7 @@
                  rd_kafka_cgrp_set_join_state(
                      rkcg, RD_KAFKA_CGRP_JOIN_STATE_WAIT_METADATA);
  
-@@ -2492,6 +2569,14 @@ static void rd_kafka_cgrp_handle_JoinGro
+@@ -2492,6 +2575,14 @@ static void rd_kafka_cgrp_handle_JoinGro
                  rd_list_destroy(&topics);
  
          } else {
@@ -129,7 +136,7 @@
                  rd_kafka_cgrp_set_join_state(
                      rkcg, RD_KAFKA_CGRP_JOIN_STATE_WAIT_SYNC);
  
-@@ -2622,6 +2707,12 @@ static int rd_kafka_cgrp_metadata_refres
+@@ -2622,6 +2713,12 @@ static int rd_kafka_cgrp_metadata_refres
          rd_kafka_metadata_cache_hint_rktparlist(rkcg->rkcg_rk,
                                                  rkcg->rkcg_subscription, NULL);
  
@@ -142,7 +149,7 @@
          if (rkcg->rkcg_flags & RD_KAFKA_CGRP_F_WILDCARD_SUBSCRIPTION) {
                  /* For wildcard subscriptions make sure the
                   * cached full metadata isn't too old. */
-@@ -2651,6 +2742,12 @@ static int rd_kafka_cgrp_metadata_refres
+@@ -2651,6 +2748,12 @@ static int rd_kafka_cgrp_metadata_refres
                  rd_kafka_topic_partition_list_get_topic_names(
                      rkcg->rkcg_subscription, &topics, 0 /*no regexps*/);
  
@@ -155,7 +162,7 @@
                  rd_kafka_rdlock(rk);
                  r = rd_kafka_metadata_cache_topics_count_exists(rk, &topics,
                                                                  metadata_agep);
-@@ -5545,6 +5642,18 @@ static void rd_kafka_cgrp_group_leader_r
+@@ -5545,6 +5648,18 @@ static void rd_kafka_cgrp_group_leader_r
                  rd_free(rkcg->rkcg_group_leader.members);
                  rkcg->rkcg_group_leader.members = NULL;
          }
@@ -174,7 +181,7 @@
  }
  
  
-@@ -7754,6 +7863,67 @@ void rd_kafka_cgrp_metadata_update_check
+@@ -7754,6 +7869,67 @@ void rd_kafka_cgrp_metadata_update_check
           */
          changed = rd_kafka_cgrp_update_subscribed_topics(rkcg, tinfos);
  
