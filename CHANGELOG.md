@@ -8,6 +8,7 @@
 - [Fix] Stop `close` from hanging when a callback on the polling thread (a delivery report, the oauthbearer token refresh) uses the client while `close` runs.
 - [Fix] Fail a `Consumer#list_offsets` whose request is in flight at `Consumer#close` with `destroy`, instead of leaving `wait` on its handle blocked until its timeout. Ported from rdkafka-ruby (#1144).
 - [Enhancement] Count operations of the thread that owns a native handle without the access mutex and without deferring interrupts, so consuming from a single thread no longer pays for `Thread.handle_interrupt` on every message. This takes the consume path below its pre-`0.32.0` cost. Handles with a background polling thread (producers and admin) and Rubies without a GVL are unchanged.
+- [Fix] Assign partitions added to a topic that only non-leader members of a consumer group subscribe to (classic protocol, members with different subscriptions), instead of leaving them unassigned until another rebalance, by patching the bundled librdkafka.
 - [Fix] Close a native handle that a GC finalizer has to release. A finalizer can run in a trap context, where no mutex can be taken, so `Consumer#close` from the finalizer raised `ThreadError` and left the handle running; a librdkafka instance still running when Ruby exits takes the process down with it. The handle is now destroyed without waiting when nothing is using it.
 
 ## 0.32.3 (2026-11-30)

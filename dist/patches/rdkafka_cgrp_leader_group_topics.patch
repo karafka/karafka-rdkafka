@@ -1,0 +1,293 @@
+# This patch is released under the 2-clause BSD license, same as librdkafka
+#
+# Upstream: https://github.com/confluentinc/librdkafka/pull/5690 (head 25c048016d93714763622e2befb8cf65befb4ab2)
+# Issue: https://github.com/confluentinc/librdkafka/issues/4533
+# Differs from upstream: the leader takes the baseline of the group-wide partition counts from the
+# metadata its assignor used (not from the next metadata update), skips `topic.blacklist`
+# matches like the group-wide check does and ignores racks when it compares them, so partitions
+# added while the group rebalances still trigger a rejoin.
+# Drop this patch once a librdkafka release includes that pull request and handles that case.
+#
+--- librdkafka_2.16.0/src/rdkafka_cgrp.c
++++ librdkafka_2.16.0/src/rdkafka_cgrp.c
+@@ -432,6 +432,9 @@ void rd_kafka_cgrp_set_join_state(rd_kaf
+ void rd_kafka_cgrp_destroy_final(rd_kafka_cgrp_t *rkcg) {
+         rd_kafka_assert(rkcg->rkcg_rk, !rkcg->rkcg_subscription);
+         rd_kafka_assert(rkcg->rkcg_rk, !rkcg->rkcg_group_leader.members);
++        rd_kafka_assert(rkcg->rkcg_rk, !rkcg->rkcg_group_leader.group_topics);
++        rd_kafka_assert(rkcg->rkcg_rk,
++                        !rkcg->rkcg_group_leader.group_subscribed_topics);
+         rd_kafka_assert(rkcg->rkcg_rk, !rkcg->rkcg_subscription_topics);
+         rd_kafka_assert(rkcg->rkcg_rk, !rkcg->rkcg_subscription_regex);
+         rd_kafka_cgrp_set_member_id(rkcg, NULL);
+@@ -2086,6 +2089,20 @@ err_parse:
+ 
+ 
+ /**
++ * @brief Compares group-wide topic infos by topic name and partition count.
++ */
++static int rd_kafka_cgrp_group_topic_info_cmp(const void *_a, const void *_b) {
++        const rd_kafka_topic_info_t *a = _a, *b = _b;
++        int r;
++
++        if ((r = strcmp(a->topic, b->topic)))
++                return r;
++
++        return RD_CMP(a->partition_cnt, b->partition_cnt);
++}
++
++
++/**
+  * @brief Run group assignment.
+  */
+ static void rd_kafka_cgrp_assignor_run(rd_kafka_cgrp_t *rkcg,
+@@ -2121,6 +2138,46 @@ static void rd_kafka_cgrp_assignor_run(r
+                      rkcg->rkcg_group_id->str, rkas->rkas_protocol_name->str,
+                      member_cnt);
+ 
++        if (rkcg->rkcg_group_leader.group_topics) {
++                /* Baseline for the group-wide metadata check: the partition
++                 * counts this assignment was computed from, which can be
++                 * older than the leader's metadata cache. */
++                rd_list_t *group_tinfos;
++                int i;
++
++                group_tinfos =
++                    rd_list_new(rkcg->rkcg_group_leader.group_topics->cnt,
++                                rd_kafka_topic_info_destroy_free);
++
++                for (i = 0; i < metadata->metadata.topic_cnt; i++) {
++                        const rd_kafka_metadata_topic_t *mdt =
++                            &metadata->metadata.topics[i];
++
++                        /* Same topics as rd_kafka_metadata_topic_filter()
++                         * gives the group-wide check. */
++                        if (mdt->err ||
++                            (rkcg->rkcg_rk->rk_conf.topic_blacklist &&
++                             rd_kafka_pattern_match(
++                                 rkcg->rkcg_rk->rk_conf.topic_blacklist,
++                                 mdt->topic)) ||
++                            !rd_kafka_topic_partition_list_find(
++                                rkcg->rkcg_group_leader.group_topics,
++                                mdt->topic, RD_KAFKA_PARTITION_UA))
++                                continue;
++
++                        rd_list_add(group_tinfos,
++                                    rd_kafka_topic_info_new(
++                                        mdt->topic, mdt->partition_cnt));
++                }
++
++                rd_list_sort(group_tinfos, rd_kafka_cgrp_group_topic_info_cmp);
++
++                if (rkcg->rkcg_group_leader.group_subscribed_topics)
++                        rd_list_destroy(
++                            rkcg->rkcg_group_leader.group_subscribed_topics);
++                rkcg->rkcg_group_leader.group_subscribed_topics = group_tinfos;
++        }
++
+         if (rkas->rkas_protocol == RD_KAFKA_REBALANCE_PROTOCOL_COOPERATIVE)
+                 rd_kafka_cooperative_protocol_adjust_assignment(rkcg, members,
+                                                                 member_cnt);
+@@ -2459,6 +2516,32 @@ static void rd_kafka_cgrp_handle_JoinGro
+                 rkcg->rkcg_group_leader.members    = members;
+                 rkcg->rkcg_group_leader.member_cnt = sub_cnt;
+ 
++                /* Build a list of topics subscribed by other group
++                 * members but not by the leader.  The leader will
++                 * monitor metadata for these topics so it can detect
++                 * partition-count changes and trigger a rejoin. */
++                {
++                        char *topic_name;
++                        int ti;
++
++                        RD_LIST_FOREACH(topic_name, &topics, ti) {
++                                if (rkcg->rkcg_subscription &&
++                                    rd_kafka_topic_partition_list_find(
++                                        rkcg->rkcg_subscription, topic_name,
++                                        RD_KAFKA_PARTITION_UA))
++                                        continue;
++                                if (!rkcg->rkcg_group_leader.group_topics)
++                                        rkcg->rkcg_group_leader.group_topics =
++                                            rd_kafka_topic_partition_list_new(
++                                                rd_list_cnt(&topics));
++                                rd_kafka_topic_partition_list_add(
++                                    rkcg->rkcg_group_leader.group_topics,
++                                    topic_name, RD_KAFKA_PARTITION_UA);
++                        }
++                        rkcg->rkcg_group_leader.group_subscribed_topics =
++                            NULL;
++                }
++
+                 rd_kafka_cgrp_set_join_state(
+                     rkcg, RD_KAFKA_CGRP_JOIN_STATE_WAIT_METADATA);
+ 
+@@ -2492,6 +2575,14 @@ static void rd_kafka_cgrp_handle_JoinGro
+                 rd_list_destroy(&topics);
+ 
+         } else {
++                /* We are a follower: clean up any stale group leader
++                 * state from a previous round where we were leader.
++                 * Without this, group_topics and group_subscribed_topics
++                 * would persist and cause unnecessary metadata requests
++                 * and potentially spurious rejoins. */
++                rd_kafka_cgrp_group_leader_reset(
++                    rkcg, "JoinGroup response: not leader");
++
+                 rd_kafka_cgrp_set_join_state(
+                     rkcg, RD_KAFKA_CGRP_JOIN_STATE_WAIT_SYNC);
+ 
+@@ -2622,6 +2713,12 @@ static int rd_kafka_cgrp_metadata_refres
+         rd_kafka_metadata_cache_hint_rktparlist(rkcg->rkcg_rk,
+                                                 rkcg->rkcg_subscription, NULL);
+ 
++        /* Also hint group-wide topics if we are the leader. */
++        if (rkcg->rkcg_group_leader.group_topics)
++                rd_kafka_metadata_cache_hint_rktparlist(
++                    rkcg->rkcg_rk,
++                    rkcg->rkcg_group_leader.group_topics, NULL);
++
+         if (rkcg->rkcg_flags & RD_KAFKA_CGRP_F_WILDCARD_SUBSCRIPTION) {
+                 /* For wildcard subscriptions make sure the
+                  * cached full metadata isn't too old. */
+@@ -2651,6 +2748,12 @@ static int rd_kafka_cgrp_metadata_refres
+                 rd_kafka_topic_partition_list_get_topic_names(
+                     rkcg->rkcg_subscription, &topics, 0 /*no regexps*/);
+ 
++                /* Include group-wide topics if we are the leader. */
++                if (rkcg->rkcg_group_leader.group_topics)
++                        rd_kafka_topic_partition_list_get_topic_names(
++                            rkcg->rkcg_group_leader.group_topics, &topics,
++                            0 /*no regexps*/);
++
+                 rd_kafka_rdlock(rk);
+                 r = rd_kafka_metadata_cache_topics_count_exists(rk, &topics,
+                                                                 metadata_agep);
+@@ -5545,6 +5648,18 @@ static void rd_kafka_cgrp_group_leader_r
+                 rd_free(rkcg->rkcg_group_leader.members);
+                 rkcg->rkcg_group_leader.members = NULL;
+         }
++
++        if (rkcg->rkcg_group_leader.group_topics) {
++                rd_kafka_topic_partition_list_destroy(
++                    rkcg->rkcg_group_leader.group_topics);
++                rkcg->rkcg_group_leader.group_topics = NULL;
++        }
++
++        if (rkcg->rkcg_group_leader.group_subscribed_topics) {
++                rd_list_destroy(
++                    rkcg->rkcg_group_leader.group_subscribed_topics);
++                rkcg->rkcg_group_leader.group_subscribed_topics = NULL;
++        }
+ }
+ 
+ 
+@@ -7754,6 +7869,67 @@ void rd_kafka_cgrp_metadata_update_check
+          */
+         changed = rd_kafka_cgrp_update_subscribed_topics(rkcg, tinfos);
+ 
++        /* If we are the group leader, also check topics that other
++         * members subscribe to (but we don't).  A partition-count
++         * change on those topics requires a rejoin so the leader can
++         * recompute the assignment for the whole group.
++         * See github issue #4533. */
++        if (!changed && rkcg->rkcg_group_leader.group_topics &&
++            rkcg->rkcg_group_leader.group_topics->cnt > 0) {
++                rd_list_t *group_tinfos;
++                rd_kafka_topic_partition_list_t *group_errored;
++
++                group_errored = rd_kafka_topic_partition_list_new(0);
++                group_tinfos  = rd_list_new(
++                    rkcg->rkcg_group_leader.group_topics->cnt,
++                    rd_kafka_topic_info_destroy_free);
++
++                rd_kafka_metadata_topic_filter(
++                    rkcg->rkcg_rk, group_tinfos,
++                    rkcg->rkcg_group_leader.group_topics, group_errored);
++
++                rd_kafka_topic_partition_list_destroy(group_errored);
++
++                /* Sort for comparison */
++                rd_list_sort(group_tinfos, rd_kafka_cgrp_group_topic_info_cmp);
++
++                if (!rkcg->rkcg_group_leader.group_subscribed_topics) {
++                        /* No assignment computed yet: store the
++                         * baseline without triggering a rejoin.  The
++                         * assignor run replaces it with the metadata
++                         * the assignment is computed from. */
++                        rd_kafka_dbg(
++                            rkcg->rkcg_rk, CGRP | RD_KAFKA_DBG_METADATA,
++                            "GRPLEADER",
++                            "Group \"%.*s\": "
++                            "initialized group-wide subscribed topics "
++                            "baseline (%d topic(s))",
++                            RD_KAFKAP_STR_PR(rkcg->rkcg_group_id),
++                            rd_list_cnt(group_tinfos));
++                        rkcg->rkcg_group_leader.group_subscribed_topics =
++                            group_tinfos;
++                } else if (rd_list_cmp(
++                               rkcg->rkcg_group_leader
++                                   .group_subscribed_topics,
++                               group_tinfos,
++                               rd_kafka_cgrp_group_topic_info_cmp)) {
++                        /* Group-wide topic metadata changed */
++                        rd_kafka_dbg(
++                            rkcg->rkcg_rk, CGRP | RD_KAFKA_DBG_METADATA,
++                            "GRPLEADER",
++                            "Group \"%.*s\": "
++                            "group-wide subscription metadata changed",
++                            RD_KAFKAP_STR_PR(rkcg->rkcg_group_id));
++                        rd_list_destroy(
++                            rkcg->rkcg_group_leader.group_subscribed_topics);
++                        rkcg->rkcg_group_leader.group_subscribed_topics =
++                            group_tinfos;
++                        changed = rd_true;
++                } else {
++                        rd_list_destroy(group_tinfos);
++                }
++        }
++
+         if (!do_join ||
+             (!changed &&
+              /* If we get the same effective list of topics as last time around,
+--- librdkafka_2.16.0/src/rdkafka_cgrp.h
++++ librdkafka_2.16.0/src/rdkafka_cgrp.h
+@@ -121,6 +121,21 @@ typedef struct rd_kafka_cgrp_s {
+         struct {
+                 rd_kafka_group_member_t *members;
+                 int member_cnt;
++                /** Topics subscribed by other group members but NOT
++                 *  by the leader itself.  Used by the leader to
++                 *  monitor metadata for the entire group's
++                 *  subscription and trigger a rejoin when partition
++                 *  counts change.  NULL when not leader or when all
++                 *  members share the same subscription.
++                 *  (rd_kafka_topic_partition_list_t with
++                 *   RD_KAFKA_PARTITION_UA entries) */
++                rd_kafka_topic_partition_list_t *group_topics;
++                /** Effective group-wide topic info (topic name +
++                 *  partition_cnt) after metadata matching.  Sorted.
++                 *  Used to detect changes in group-wide topic
++                 *  metadata.  NULL when not leader.
++                 *  (rd_kafka_topic_info_t *) */
++                rd_list_t *group_subscribed_topics;
+         } rkcg_group_leader;
+ 
+         rd_kafka_q_t *rkcg_q;            /* Application poll queue */
+--- librdkafka_2.16.0/src/rdkafka_metadata.c
++++ librdkafka_2.16.0/src/rdkafka_metadata.c
+@@ -1742,6 +1742,15 @@ rd_kafka_metadata_refresh_consumer_topic
+                     rkcg->rkcg_subscription, &topics,
+                     rd_false /*no wildcards*/);
+ 
++        /* If this consumer is the group leader, also include topics
++         * subscribed by other group members so that the leader can
++         * detect partition count changes and trigger a rejoin.
++         * See github issue #4533. */
++        if (rkcg->rkcg_group_leader.group_topics)
++                rd_kafka_topic_partition_list_get_topic_names(
++                    rkcg->rkcg_group_leader.group_topics, &topics,
++                    rd_false /*no wildcards*/);
++
+         if (rd_list_cnt(&topics) == 0)
+                 err = RD_KAFKA_RESP_ERR__UNKNOWN_TOPIC;
+         else
