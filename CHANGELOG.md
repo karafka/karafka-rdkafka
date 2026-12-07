@@ -5,7 +5,7 @@
 - [Enhancement] Build the bundled zstd with `-O3` in the glibc precompiled gems for faster zstd compression and decompression. Ported from rdkafka-ruby (#1147).
 - [Fix] Stop `close` from hanging when a callback on the polling thread (a delivery report, the oauthbearer token refresh) uses the client while `close` runs.
 - [Fix] Fail a `Consumer#list_offsets` whose request is in flight at `Consumer#close` with `destroy`, instead of leaving `wait` on its handle blocked until its timeout. Ported from rdkafka-ruby (#1144).
-- [Enhancement] Skip `Thread.handle_interrupt` on every message when consuming from a single thread, making the consume path cheaper than before `0.32.0`. Producers, admin and Rubies without a GVL are unchanged.
+- [Enhancement] Lower the per-message cost of consuming from a single thread, below its pre-`0.32.0` cost. Producers, admin and Rubies without a GVL are unchanged.
 - [Fix] Release an idle consumer's native handle from its GC finalizer also in a trap context. Before, the finalizer raised `ThreadError` and left librdkafka running, which takes the process down when Ruby exits.
 - [Fix] Keep `ShareConsumer#close` from hanging forever after a thread using the share consumer was killed or interrupted, or a signal `trap` handler raised during a call.
 
