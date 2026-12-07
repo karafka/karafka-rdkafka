@@ -7,7 +7,7 @@
 #
 # WHY COMPLEMENTARY TESTING:
 # - Precompiled binary testing is stable (rarely breaks from code changes)
-# - Edge Ruby versions (4.0-preview, JRuby) need testing but shouldn't block PRs
+# - Edge Ruby versions (4.1.0-preview1, JRuby) are tested here too and are blocking: any failure fails this workflow
 # - Integration specs test OS library compatibility, which changes with system updates
 # - These tests catch regressions from external changes (system libs, Ruby updates)
 # - Running every 3 days to prevent these slower tests from blocking PR velocity
@@ -21,7 +21,7 @@
 # - Validates that removing build tools doesn't break precompiled usage
 #
 # EXTENDED COMPATIBILITY TESTING:
-# - Edge case Ruby versions: 4.0, JRuby-10.0
+# - Edge case Ruby versions: 4.1.0-preview1, JRuby-10.0
 # - Integration specs testing system library compatibility
 # - Both compilation and precompiled flows for comprehensive coverage
 # - Cross-platform compatibility validation
@@ -150,8 +150,6 @@ jobs:
         include:
           - ruby: '3.4'
             coverage: 'true'
-          - ruby: 'jruby-10.0'
-            continue-on-error: true
     runs-on: ubuntu-${{ matrix.ubuntu-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -198,11 +196,9 @@ jobs:
       - name: Install dependencies
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
           bundle install
       - name: Build gem with mini_portile
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
           set -e
           cd ext && bundle exec rake
@@ -215,7 +211,6 @@ jobs:
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
           KAFKA_SSL_ENABLED: "true"
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
           bundle exec rake test
 
@@ -223,15 +218,24 @@ jobs:
         run: bin/verify_kafka_warnings
 
       - name: Run integration specs (compiled flow)
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
-          for file in $(ls spec/integrations/*_spec.rb); do
-            echo "Running $file with Ruby ${{ matrix.ruby }}";
-            bundle exec ruby "$file" || exit 1;
+          failed=()
+          for file in spec/integrations/*_spec.rb; do
+            echo "Running $file with Ruby ${{ matrix.ruby }}"
+            timeout -k 30 300 bundle exec ruby "$file" || {
+              code=$?
+              echo "::error file=$file::$file failed with exit code $code"
+              failed+=("$file (exit code $code)")
+            }
           done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "${#failed[@]} integration spec file(s) failed:"
+            printf '  %s\n' "${failed[@]}"
+            exit 1
+          fi
+          echo "All integration spec files passed"
 
       - name: Run pristine integration specs (compiled flow)
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: bin/integrations_pristine
 
   specs_precompiled:
@@ -337,10 +341,21 @@ jobs:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
           RDKAFKA_PRECOMPILED: "true"
         run: |
-          for file in $(ls spec/integrations/*_spec.rb); do
-            echo "Running $file with Ruby ${{ matrix.ruby }} (precompiled)";
-            bundle exec ruby "$file" || exit 1;
+          failed=()
+          for file in spec/integrations/*_spec.rb; do
+            echo "Running $file with Ruby ${{ matrix.ruby }} (precompiled)"
+            timeout -k 30 300 bundle exec ruby "$file" || {
+              code=$?
+              echo "::error file=$file::$file failed with exit code $code"
+              failed+=("$file (exit code $code)")
+            }
           done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "${#failed[@]} integration spec file(s) failed:"
+            printf '  %s\n' "${failed[@]}"
+            exit 1
+          fi
+          echo "All integration spec files passed"
 
   ci-success:
     name: CI Linux Complementary Ubuntu x86_64 GNU Success
