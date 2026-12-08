@@ -632,12 +632,26 @@ describe Rdkafka::ShareConsumer do
   end
 
   # Trap handlers run only on the main thread, so the example itself calls `#with_native` and a
-  # TracePoint sends the signal at an exact point of it
+  # TracePoint sends the signal at an exact point of it. Another thread that stays alive owns the
+  # share consumer, so the calls of the main thread take the full protocol.
   describe "#with_native when a signal trap handler raises" do
     before do
       skip "TracePoint core method events need --debug on JRuby" if defined?(JRUBY_VERSION)
 
-      share_consumer.subscription
+      consumer = share_consumer
+      claimed = Queue.new
+      @release_owner = Queue.new
+      @owner = Thread.new do
+        consumer.subscription
+        claimed << true
+        @release_owner.pop
+      end
+      claimed.pop
+    end
+
+    after do
+      @release_owner&.push(true)
+      @owner&.join
     end
 
     context "when it raises before the interrupt mask of the release" do
@@ -703,6 +717,393 @@ describe Rdkafka::ShareConsumer do
 
         assert_close_finishes(share_consumer)
       end
+    end
+  end
+
+  describe "#with_native single-owner fast path" do
+    # How many calls hold the access mutex protocol and how many the owner's fast path, seen from
+    # inside a call
+    def counts_inside(consumer)
+      consumer.send(:with_native, :subscription) do
+        [
+          consumer.instance_variable_get(:@operations_in_progress),
+          consumer.instance_variable_get(:@owner_operations)
+        ]
+      end
+    end
+
+    before { skip "The fast path is MRI-only" unless RUBY_ENGINE == "ruby" }
+
+    context "when used from one thread" do
+      it "takes the full protocol only for the call that claims the consumer" do
+        assert_equal([1, 0], counts_inside(share_consumer))
+        assert_same(Thread.current, share_consumer.instance_variable_get(:@owner))
+
+        500.times { share_consumer.subscription }
+
+        assert_equal([0, 1], counts_inside(share_consumer))
+      end
+
+      it "takes neither the access mutex nor the interrupt mask" do
+        share_consumer.subscription
+        access_mutex = share_consumer.instance_variable_get(:@access_mutex)
+        access_mutex.expects(:synchronize).never
+        Thread.expects(:handle_interrupt).never
+
+        share_consumer.subscription
+      ensure
+        access_mutex&.unstub(:synchronize)
+        Thread.unstub(:handle_interrupt)
+      end
+
+      it "still raises when the consumer is closed" do
+        share_consumer.subscription
+        share_consumer.close
+
+        assert_raises(Rdkafka::ClosedConsumerError) { share_consumer.subscription }
+        assert_raises(Rdkafka::ClosedConsumerError) { share_consumer.events_poll_nb(0) }
+      end
+
+      it "drains the counter when the call raises" do
+        share_consumer.subscription
+
+        assert_raises(Rdkafka::RdkafkaError) { share_consumer.poll(0) }
+        assert_equal(0, share_consumer.instance_variable_get(:@owner_operations))
+      end
+    end
+
+    context "when another thread uses the same consumer" do
+      it "takes the full protocol on that thread and keeps the owner" do
+        consumer = share_consumer
+        consumer.subscription
+
+        seen = Array.new(4) { Thread.new { Array.new(10) { counts_inside(consumer) } } }.flat_map(&:value)
+
+        assert_equal(40, seen.size)
+        assert(seen.all? { |locked, owner| locked.positive? && owner.zero? })
+        assert_same(Thread.current, consumer.instance_variable_get(:@owner))
+        assert_equal(0, consumer.instance_variable_get(:@owner_operations))
+        assert_equal(0, consumer.instance_variable_get(:@operations_in_progress))
+      end
+    end
+
+    context "when the owner thread goes away" do
+      it "hands ownership to the thread that takes over and drops the leftover count" do
+        consumer = share_consumer
+        first = Thread.new { consumer.subscription }
+        first.join
+        # What a `Thread#raise` landing between the increment and its `ensure` leaves behind
+        consumer.instance_variable_set(:@owner_operations, 1)
+
+        consumer.subscription
+
+        assert_same(Thread.current, consumer.instance_variable_get(:@owner))
+        assert_equal(0, consumer.instance_variable_get(:@owner_operations))
+      end
+    end
+
+    context "when an owner call is in flight" do
+      it "waits for it before closing" do
+        consumer = share_consumer
+        started = Queue.new
+        finish = Queue.new
+        holder = Thread.new do
+          consumer.subscription
+          consumer.send(:with_native, :subscription) do
+            started << true
+            finish.pop
+          end
+        end
+        started.pop
+
+        assert_equal(1, consumer.instance_variable_get(:@owner_operations))
+
+        closer = Thread.new { consumer.close }
+
+        assert_nil(closer.join(0.5))
+        assert_same(false, consumer.closed?)
+
+        finish << true
+
+        refute_nil(closer.join(10))
+        holder.join
+
+        assert_same(true, consumer.closed?)
+      end
+
+      it "stops waiting when the owner died with a positive count" do
+        consumer = share_consumer
+        started = Queue.new
+        victim = Thread.new do
+          consumer.subscription
+          consumer.send(:with_native, :subscription) do
+            started << true
+            sleep
+          end
+        end
+        started.pop
+        victim.kill
+        victim.join
+        # A kill runs the decrement in the `ensure`: put back what a skipped one leaves
+        consumer.instance_variable_set(:@owner_operations, 1)
+
+        closer = Thread.new { consumer.close }
+
+        refute_nil(closer.join(10))
+        assert_same(true, consumer.closed?)
+      end
+
+      it "logs once that it is still waiting, naming the owner" do
+        stub_const("Rdkafka::Helpers::OwnerTracking::EXCLUSIVE_WAIT_WARN", 0.2)
+        consumer = share_consumer
+        started = Queue.new
+        finish = Queue.new
+        holder = Thread.new do
+          consumer.subscription
+          consumer.send(:with_native, :subscription) do
+            started << true
+            finish.pop
+          end
+        end
+        started.pop
+        Rdkafka::Config.logger.expects(:warn).with(regexp_matches(/\Awaiting to close the share consumer: #{Regexp.escape(holder.inspect)} has 1 operation/)).once
+
+        closer = Thread.new { consumer.close }
+
+        assert_nil(closer.join(0.6))
+
+        finish << true
+
+        refute_nil(closer.join(10))
+        holder.join
+      end
+    end
+
+    context "when close starts just before the owner's increment" do
+      it "keeps the owner call off the handle until close has destroyed it" do
+        consumer = share_consumer
+        ran = false
+        outcome = nil
+
+        owner = park_worker_at_line(described_class.instance_method(:with_native), "@owner_operations += 1") do
+          consumer.subscription
+          consumer.send(:with_native, :subscription) { ran = true }
+          outcome = :ran
+        rescue Rdkafka::ClosedConsumerError
+          outcome = :closed
+        end
+
+        closer = park_worker_on(:c_call, call: 1, client_call: -> { consumer.close }) do |tp|
+          tp.method_id == :rd_kafka_share_destroy
+        end
+
+        owner.release << true
+
+        assert_nil(owner.thread.join(0.5))
+        assert_same(false, ran)
+
+        finish_parked_worker(closer)
+
+        refute_nil(owner.thread.join(10))
+        owner.trace.disable
+
+        assert_equal(:closed, outcome)
+        assert_same(true, consumer.closed?)
+      end
+    end
+
+    context "when a call holds the access mutex" do
+      it "raises ClosedConsumerError when nothing owns the consumer yet" do
+        access_mutex = share_consumer.instance_variable_get(:@access_mutex)
+
+        access_mutex.synchronize do
+          assert_raises(Rdkafka::ClosedConsumerError) { share_consumer.subscription }
+        end
+      end
+
+      it "raises ClosedConsumerError when the owner has died" do
+        consumer = share_consumer
+        Thread.new { consumer.subscription }.join
+        access_mutex = consumer.instance_variable_get(:@access_mutex)
+
+        access_mutex.synchronize do
+          assert_raises(Rdkafka::ClosedConsumerError) { consumer.subscription }
+        end
+      end
+    end
+
+    context "when a fiber scheduler runs the owner thread" do
+      it "lets close from another fiber wait for an owner call suspended in the scheduler" do
+        consumer = share_consumer
+        closed = false
+
+        runner = Thread.new do
+          Fiber.set_scheduler(TestFiberScheduler.new)
+
+          Fiber.schedule do
+            consumer.subscription
+            consumer.send(:with_native, :subscription) { sleep(0.2) }
+          end
+
+          Fiber.schedule do
+            consumer.close
+            closed = consumer.closed?
+          end
+        end
+
+        refute_nil(runner.join(10))
+        assert_same(true, closed)
+      ensure
+        runner&.kill
+      end
+    end
+
+    context "when the owner calls while close waits for another thread" do
+      it "waits for close and raises instead of using the handle" do
+        consumer = share_consumer
+        consumer.subscription
+        started = Queue.new
+        finish = Queue.new
+        other = Thread.new do
+          consumer.send(:with_native, :subscription) do
+            started << true
+            finish.pop
+          end
+        end
+        started.pop
+        closer = Thread.new { consumer.close }
+        sleep(0.01) until consumer.instance_variable_get(:@closing)
+        releaser = Thread.new do
+          sleep(0.3)
+          finish << true
+        end
+
+        assert_raises(Rdkafka::ClosedConsumerError) { consumer.subscription }
+        refute_nil(closer.join(10))
+        [other, releaser].each(&:join)
+      end
+    end
+
+    context "when fibers of the owner thread use the consumer" do
+      it "counts every fiber and drains when they finish" do
+        share_consumer.subscription
+        fibers = Array.new(2) { Fiber.new { share_consumer.send(:with_native, :subscription) { Fiber.yield } } }
+        fibers.each(&:resume)
+
+        assert_equal(2, share_consumer.instance_variable_get(:@owner_operations))
+
+        fibers.each(&:resume)
+
+        assert_equal(0, share_consumer.instance_variable_get(:@owner_operations))
+      end
+
+      it "waits for a fiber suspended inside a call before closing" do
+        consumer = share_consumer
+        consumer.subscription
+        fiber = Fiber.new { consumer.send(:with_native, :subscription) { Fiber.yield } }
+        fiber.resume
+
+        closer = Thread.new { consumer.close }
+
+        assert_nil(closer.join(0.5))
+
+        fiber.resume
+
+        refute_nil(closer.join(10))
+        assert_same(true, consumer.closed?)
+      end
+    end
+
+    context "when the owner closes from inside its own call" do
+      it "waits as the full protocol does and leaves the handle alone" do
+        consumer = share_consumer
+        started = Queue.new
+        owner = Thread.new do
+          consumer.subscription
+          consumer.send(:with_native, :subscription) do
+            started << true
+            consumer.close
+          end
+        end
+        started.pop
+
+        assert_nil(owner.join(0.5))
+        assert_same(false, consumer.closed?)
+
+        owner.kill
+        owner.join
+
+        closer = Thread.new { consumer.close }
+
+        refute_nil(closer.join(10))
+        assert_same(true, consumer.closed?)
+      end
+    end
+  end
+
+  describe "#with_native off MRI" do
+    it "takes the full protocol for every call and claims no owner" do
+      skip "MRI has the single-owner fast path" if RUBY_ENGINE == "ruby"
+
+      3.times { share_consumer.subscription }
+
+      assert_equal(1, share_consumer.send(:with_native, :subscription) { share_consumer.instance_variable_get(:@operations_in_progress) })
+      assert_same(false, share_consumer.instance_variable_get(:@owner))
+    end
+  end
+
+  # A signal trap handler runs on the main thread with blocking forbidden
+  describe "#close from a signal trap handler" do
+    before { skip "Depends on MRI's trap-context blocking restriction" if defined?(JRUBY_VERSION) }
+
+    # Runs the block from a `USR1` trap handler and returns its error class, or `:ok` when it raised
+    # nothing
+    def in_trap_context
+      result = nil
+      previous = trap("USR1") do
+        result = begin
+          yield
+          :ok
+        rescue => error
+          error.class
+        end
+      end
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+
+      Process.kill("USR1", Process.pid)
+      sleep(0.01) until result || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      refute_nil(result, "the trap handler did not run")
+
+      result
+    ensure
+      trap("USR1", previous)
+    end
+
+    it "raises and leaves the handle alone while an owner call is in flight" do
+      share_consumer.subscription
+
+      result = share_consumer.send(:with_native, :subscription) do
+        assert_equal(1, share_consumer.instance_variable_get(:@owner_operations))
+
+        in_trap_context { share_consumer.close }
+      end
+
+      assert_equal(ThreadError, result)
+      assert_same(false, share_consumer.closed?)
+
+      share_consumer.close
+
+      assert_same(true, share_consumer.closed?)
+    end
+  end
+
+  describe "#close from a thread that already holds the access mutex" do
+    it "raises and leaves the handle open" do
+      access_mutex = share_consumer.instance_variable_get(:@access_mutex)
+
+      assert_raises(ThreadError) { access_mutex.synchronize { share_consumer.close } }
+      assert_same(false, share_consumer.closed?)
     end
   end
 end

@@ -38,6 +38,7 @@ module Rdkafka
     include Enumerable
     include Helpers::OAuth
     include Helpers::MessageBuildError
+    include Helpers::OwnerTracking
 
     # Mapping of friendly acknowledge types to their librdkafka enum values
     ACKNOWLEDGE_TYPES = {
@@ -117,6 +118,7 @@ module Rdkafka
       # Number of calls currently using the native handle, changed only under `@access_mutex`, so
       # no update is lost on Rubies without a GVL (JRuby)
       @operations_in_progress = 0
+      setup_owner_tracking(true)
 
       ObjectSpace.define_finalizer(self, self.class.finalizer(@state))
     end
@@ -587,6 +589,13 @@ module Rdkafka
       # calls out.
       @operations_done.wait(@access_mutex) until @operations_in_progress.zero?
 
+      wait_for_owner_operations(
+        @access_mutex,
+        @operations_done,
+        "close the share consumer",
+        block_in_own_operation: true
+      )
+
       native = @state.native
 
       # Lost the race against a concurrent close that already finished
@@ -617,10 +626,63 @@ module Rdkafka
     # close is draining no new call can slip in. librdkafka's `conflict` check runs inside the
     # block, so a rejected call is still counted.
     #
+    # Fast path: when the caller is the thread that owns this consumer - the normal case, since a
+    # share consumer is used from one thread - the call is counted in `@owner_operations`, which
+    # only the owner writes, so neither `@access_mutex` nor `Thread.handle_interrupt` is needed.
+    # {#close} still sees the call, because it drains that counter too.
+    #
+    # A `Thread#raise`, `Timeout` or a raising `trap` can still skip the decrement: the window is
+    # the couple of bytecodes between the increment and the `ensure` being established. It is
+    # deliberately left as a count that is too high rather than one that is too low - closing then
+    # waits and reports it, whereas a count that is too low would let the handle be destroyed under
+    # a live native call. A count left behind by a thread that has since died is dropped, so a
+    # `Thread#kill` during `poll` still lets {#close} return. Rubies without a GVL keep the full
+    # protocol, where the deferral is what makes a killed thread's decrement run at all.
+    #
+    # Ownership is per thread, so every fiber of the owner thread shares the fast path. That is
+    # safe because the counter, not the identity check, is what holds {#close} off, and each fiber
+    # balances its own increment.
+    #
     # @param method [Symbol] public method name, used for the ClosedConsumerError
     # @yield [FFI::Pointer] the native share handle
     # @raise [ClosedConsumerError] when the consumer is closed or closing
     def with_native(method)
+      owner = @owner
+      thread = Thread.current
+
+      if thread.equal?(owner)
+        # Increment before reading `@closing`, so a `#close` that starts in between either sees
+        # this increment or makes this branch see the flag. The other order would let the call
+        # use the handle while it is being destroyed.
+        @owner_operations += 1
+
+        if @closing
+          @owner_operations -= 1
+        else
+          begin
+            native = @state.native
+
+            raise Rdkafka::ClosedConsumerError.new(method) if native.nil? || @state.creator_pid != Process.pid
+
+            return yield(native)
+          ensure
+            @owner_operations -= 1
+          end
+        end
+      elsif (owner ? !owner.alive? : owner.nil?) && !@access_mutex.owned?
+        # Claim the consumer for the first thread to use it, and again once that thread has died,
+        # so a consumer that outlives its thread is not stuck on the slow path. The owner is read
+        # before the lock so that calls from other threads take no extra lock while it lives. The
+        # check is `#claimable?` written out, because a method call costs every call from a
+        # non-owner thread. A caller that holds `@access_mutex` is inside `#close` and is rejected
+        # below.
+        claim_owner(@access_mutex)
+      end
+
+      # The full protocol: calls from every thread other than the owner, from the owner while
+      # `#close` runs, and every call on Rubies without a GVL. It is inline rather than in a method
+      # of its own because an extra method call costs every call from a non-owner thread.
+      #
       # Owning the mutex here means re-entry from a callback fired during #close's teardown
       # (the only internal holder) - the handle is going away, so reject before tracking
       raise Rdkafka::ClosedConsumerError.new(method) if @access_mutex.owned?

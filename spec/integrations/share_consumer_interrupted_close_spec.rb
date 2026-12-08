@@ -7,6 +7,10 @@
 # reach zero. An interrupt between the increment and the decrement could leave the count above
 # zero, so `close` waited forever.
 #
+# On MRI the thread that used the share consumer first owns it and its calls skip this protocol, so
+# an interrupt there can leave the count too high, by design. A thread that stays alive takes the
+# ownership first, so every call below is a call from a non-owner thread and takes the full protocol.
+#
 # A thread calls `ShareConsumer#subscription` in a loop under a very short `Timeout`. Then the main
 # thread calls it in a loop while another process sends it a signal every 0.5 ms (a thread would
 # get the GVL too rarely), and the trap handler raises. After that, `close` must return within a
@@ -46,6 +50,17 @@ consumer = Rdkafka::Config.new(
   "group.id": "share-consumer-interrupted-close",
   "socket.timeout.ms": 5_000
 ).share_consumer
+
+owner_claimed = Queue.new
+release_owner = Queue.new
+
+owner = Thread.new do
+  consumer.subscription
+  owner_claimed << true
+  release_owner.pop
+end
+
+owner_claimed.pop
 
 timed_out = Thread.new do
   count = 0
@@ -113,3 +128,6 @@ closer = Thread.new { consumer.close }
 
 # A normal exit runs the share consumer finalizer, which waits for the stuck close
 exit!(1) if closer.join(CLOSE_TIMEOUT).nil?
+
+release_owner << true
+owner.join
