@@ -520,11 +520,17 @@ describe Rdkafka::Consumer do
       described_class.finalizer(native_kafka, [], handles, handles_mutex).call
     end
 
-    it "does not raise when the handles cannot be locked in a trap context" do
-      handles_mutex.stubs(:synchronize).raises(ThreadError)
-      native_kafka.expects(:close).yields(inner)
+    it "keeps the handles when the close leaves the native client open" do
+      handle = Rdkafka::Admin::ListOffsetsHandle.new
+      handle[:pending] = true
+      Rdkafka::Admin::ListOffsetsHandle.register(handle)
+      handles << handle
 
       described_class.finalizer(native_kafka, [], handles, handles_mutex).call
+
+      assert_predicate(handle, :pending?)
+    ensure
+      Rdkafka::Admin::ListOffsetsHandle.remove(handle.to_ptr.address)
     end
 
     it "does nothing when the native client is already closed" do
@@ -1467,6 +1473,23 @@ describe Rdkafka::Consumer do
 
         handle = consumer.list_offsets({ topic => [{ partition: 0, offset: :latest }] })
         finalizer.call(consumer.object_id)
+
+        error = assert_raises(Rdkafka::RdkafkaError) { handle.wait(max_wait_timeout_ms: 2_000) }
+        assert_equal(:destroy, error.code)
+      end
+
+      it "fails its handle with destroy when the consumer is garbage collected in a trap context" do
+        skip "Depends on MRI's trap-context blocking restriction" if defined?(JRUBY_VERSION)
+
+        finalizer = nil
+        ObjectSpace.stubs(:define_finalizer).with do |object, callable|
+          finalizer = callable if object.is_a?(described_class)
+          true
+        end
+
+        handle = consumer.list_offsets({ topic => [{ partition: 0, offset: :latest }] })
+
+        assert_equal(:ok, in_trap_context { finalizer.call(consumer.object_id) })
 
         error = assert_raises(Rdkafka::RdkafkaError) { handle.wait(max_wait_timeout_ms: 2_000) }
         assert_equal(:destroy, error.code)

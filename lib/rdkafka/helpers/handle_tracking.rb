@@ -30,8 +30,10 @@ module Rdkafka
             handle.unlock
           end
         rescue ThreadError
-          # A GC finalizer can run this in a trap context, where no mutex can be taken, so the
-          # handles stay pending there
+          # A GC finalizer can run this in a trap context, where no mutex can be taken but a thread
+          # can be started
+          Thread.new { fail_unresolved(handles, handles_mutex) }
+
           nil
         end
       end

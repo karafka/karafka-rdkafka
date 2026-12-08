@@ -163,6 +163,22 @@ describe Rdkafka::Admin do
       end
     end
 
+    context "when the close in the GC finalizer leaves the native client open" do
+      let(:native_kafka) { stub("native_kafka", closed?: false, close: nil) }
+
+      it "keeps the handles" do
+        handle = Rdkafka::Admin::ListOffsetsHandle.new
+        handle[:pending] = true
+        Rdkafka::Admin::ListOffsetsHandle.register(handle)
+
+        described_class.finalizer(native_kafka, [handle], Mutex.new).call
+
+        assert_predicate(handle, :pending?)
+      ensure
+        Rdkafka::Admin::ListOffsetsHandle.remove(handle.to_ptr.address)
+      end
+    end
+
     context "when an operation was resolved but not waited for" do
       it "keeps its result" do
         handle = admin.describe_cluster
