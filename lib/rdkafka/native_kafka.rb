@@ -48,7 +48,7 @@ module Rdkafka
       # outside `#synchronize`, and how many operations it has in flight. Whoever touches the
       # handle first owns it, so an application that prepares a consumer on one thread and polls it
       # on another keeps paying the full protocol; the usual case of one thread both polling and
-      # closing gets the fast path. A handle with a background polling thread is never claimed.
+      # closing gets the fast path.
       setup_owner_tracking(!run_polling_thread)
 
       @run_polling_thread = run_polling_thread
@@ -140,10 +140,11 @@ module Rdkafka
         # Claim the handle for the first thread to use it from outside `#synchronize`, and again
         # once that thread has died, so a handle that outlives its thread is not stuck on the slow
         # path forever. The owner is read before the lock so that calls from other threads take no
-        # extra lock while it lives. A nested call already holds `@access_mutex`: claiming there
-        # would deadlock (Ruby's mutex is not reentrant) and would let an exclusive operation on an
-        # arbitrary thread steal ownership, so nested calls just take the slow path, which handles
-        # a held lock.
+        # extra lock while it lives. The check is `#claimable?` written out, because a method call
+        # costs every call from a non-owner thread. A nested call already holds `@access_mutex`:
+        # claiming there would deadlock (Ruby's mutex is not reentrant) and would let an exclusive
+        # operation on an arbitrary thread steal ownership, so nested calls just take the slow
+        # path, which handles a held lock.
         claim_owner(@access_mutex)
       end
 

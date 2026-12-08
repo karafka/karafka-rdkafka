@@ -118,8 +118,6 @@ module Rdkafka
       # Number of calls currently using the native handle, changed only under `@access_mutex`, so
       # no update is lost on Rubies without a GVL (JRuby)
       @operations_in_progress = 0
-      # Single-owner fast path (see `#with_native`): the first thread that used the handle, and
-      # how many calls it has in flight
       setup_owner_tracking(true)
 
       ObjectSpace.define_finalizer(self, self.class.finalizer(@state))
@@ -591,8 +589,6 @@ module Rdkafka
       # calls out.
       @operations_done.wait(@access_mutex) until @operations_in_progress.zero?
 
-      # A `#close` from inside the owner's own call (e.g. from a callback) has that call below it
-      # on the stack, so it blocks on the condition variable there, as the full protocol does
       wait_for_owner_operations(
         @access_mutex,
         @operations_done,
@@ -676,8 +672,10 @@ module Rdkafka
       elsif (owner ? !owner.alive? : owner.nil?) && !@access_mutex.owned?
         # Claim the consumer for the first thread to use it, and again once that thread has died,
         # so a consumer that outlives its thread is not stuck on the slow path. The owner is read
-        # before the lock so that calls from other threads take no extra lock while it lives. A
-        # caller that holds `@access_mutex` is inside `#close` and is rejected below.
+        # before the lock so that calls from other threads take no extra lock while it lives. The
+        # check is `#claimable?` written out, because a method call costs every call from a
+        # non-owner thread. A caller that holds `@access_mutex` is inside `#close` and is rejected
+        # below.
         claim_owner(@access_mutex)
       end
 

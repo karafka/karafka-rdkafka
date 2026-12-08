@@ -866,7 +866,7 @@ describe Rdkafka::ShareConsumer do
           end
         end
         started.pop
-        Rdkafka::Config.logger.expects(:warn).with(regexp_matches(/#{Regexp.escape(holder.inspect)} has 1 operation/)).once
+        Rdkafka::Config.logger.expects(:warn).with(regexp_matches(/\Awaiting to close the share consumer: #{Regexp.escape(holder.inspect)} has 1 operation/)).once
 
         closer = Thread.new { consumer.close }
 
