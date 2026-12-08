@@ -52,7 +52,7 @@ ROUNDS.times do |round|
   exit(1) unless consumer.closed?
 end
 
-# JRuby does not end a thread killed inside a blocking native call, so this part runs on MRI only,
+# JRuby may not end a thread killed inside a blocking native call, so this part runs on MRI only,
 # where the killed thread is the owner and `close` has to drop the count it left
 exit(0) unless RUBY_ENGINE == "ruby"
 

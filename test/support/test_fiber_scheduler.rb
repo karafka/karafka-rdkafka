@@ -39,6 +39,12 @@ class TestFiberScheduler
     end
   end
 
+  # @param fiber [Fiber] the fiber to interrupt
+  # @param exception [Exception] the error to raise in it
+  def fiber_interrupt(fiber, exception)
+    fiber.raise(exception)
+  end
+
   # @raise [NotImplementedError] the tests do no IO from scheduled fibers
   def io_wait(*)
     raise NotImplementedError

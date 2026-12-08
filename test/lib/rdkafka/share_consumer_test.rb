@@ -880,7 +880,7 @@ describe Rdkafka::ShareConsumer do
       end
     end
 
-    context "when close starts between the owner's increment and its check of the closing flag" do
+    context "when close starts just before the owner's increment" do
       it "keeps the owner call off the handle until close has destroyed it" do
         consumer = share_consumer
         ran = false
