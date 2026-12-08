@@ -1,13 +1,16 @@
 # Rdkafka Changelog
 
 ## 0.32.4 (Unreleased)
+- [Enhancement] Bump the bundled OpenSSL to `3.5.10` (LTS) for its security fixes. Ported from rdkafka-ruby (#1141).
 - [Enhancement] Build the bundled zstd with `-O3` in the glibc precompiled gems for faster zstd compression and decompression. Ported from rdkafka-ruby (#1147).
-- [Maintenance] Run CI on Ruby `4.1.0-preview1`.
+- [Enhancement] Lower the per-message cost of consuming from a single thread, below its pre-`0.32.0` cost. Producers, admin and Rubies without a GVL are unchanged.
+- [Enhancement] Count operations of the thread that owns a native handle without the access mutex and without deferring interrupts, so consuming from a single thread no longer pays for `Thread.handle_interrupt` on every message. This takes the consume path below its pre-`0.32.0` cost. Handles with a background polling thread (producers and admin) and Rubies without a GVL are unchanged.
 - [Fix] Stop `close` from hanging when a callback on the polling thread (a delivery report, the oauthbearer token refresh) uses the client while `close` runs.
 - [Fix] Fail a `Consumer#list_offsets` whose request is in flight at `Consumer#close` with `destroy`, instead of leaving `wait` on its handle blocked until its timeout. Ported from rdkafka-ruby (#1144).
-- [Enhancement] Count operations of the thread that owns a native handle without the access mutex and without deferring interrupts, so consuming from a single thread no longer pays for `Thread.handle_interrupt` on every message. This takes the consume path below its pre-`0.32.0` cost. Handles with a background polling thread (producers and admin) and Rubies without a GVL are unchanged.
+- [Fix] Release an idle consumer's native handle from its GC finalizer also in a trap context. Before, the finalizer raised `ThreadError` and left librdkafka running, which takes the process down when Ruby exits.
 - [Fix] Close a native handle that a GC finalizer has to release. A finalizer can run in a trap context, where no mutex can be taken, so `Consumer#close` from the finalizer raised `ThreadError` and left the handle running; a librdkafka instance still running when Ruby exits takes the process down with it. The handle is now destroyed without waiting when nothing is using it.
 - [Fix] Report a failed consumer close to `Rdkafka::Config.error_callback` also when another thread closes the consumer at the same time, instead of only logging `ClosedInnerError`. Ported from rdkafka-ruby (#1111).
+- [Fix] Keep `ShareConsumer#close` from hanging forever after a thread using the share consumer was killed or interrupted, or a signal `trap` handler raised during a call.
 
 ## 0.32.3 (2026-11-30)
 - **[Feature]** Add `#on_offsets_commit_succeeded(list)` to the offset commit listener, called only for a successful commit, and `#offsets_commit_succeeded_listened?` to skip it per commit. For `commit(nil)` the list has every assigned partition (nil offset where nothing was committed).
@@ -18,6 +21,7 @@
 - [Fix] Fail admin operations whose request is in flight at `Admin#close` (e.g. `alter_consumer_group_offsets`) with `destroy`, instead of leaving `wait` on their handles blocked until its timeout. Ported from rdkafka-ruby (#1126).
 - [Fix] Send LeaveGroup when a cooperative consumer (classic protocol, `cooperative-sticky`) is closed while it still commits the offsets of the partitions it revokes, instead of leaving the coordinator to evict it after `session.timeout.ms`, by patching the bundled librdkafka.
 - [Fix] Keep duplicate broker names in statistics from crashing the client, and log an exception raised from the statistics callback instead of killing the producer polling thread or raising it from the consumer poll methods.
+- [Maintenance] Time out each integration spec in the complementary CI workflows after 5 minutes, so one hanging spec (e.g. `share_consumer_implicit_ack_spec.rb` on JRuby) fails fast instead of using up the whole job.
 
 ## 0.32.2 (2026-11-18)
 - [Maintenance] Release the code of 0.32.1 again, with Sigstore attestations. 0.32.1 was published without them: signing failed in the release workflows (the signer does not work with json 3.x, the default of Ruby 4.0) and the attestation patch then pushed the gems unsigned. There are no code changes; use 0.32.2 rather than 0.32.1 for the attested gems.

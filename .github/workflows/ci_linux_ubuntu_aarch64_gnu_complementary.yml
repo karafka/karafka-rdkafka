@@ -7,7 +7,7 @@
 #
 # WHY COMPLEMENTARY TESTING FOR AARCH64:
 # - ARM64 precompiled binary testing is stable (rarely breaks from code changes)
-# - Edge Ruby versions (4.0-preview, JRuby) need testing but shouldn't block PRs
+# - Edge Ruby versions (4.1.0-preview1, JRuby) are tested here too and are blocking: any failure fails this workflow
 # - Integration specs test OS library compatibility, which changes with system updates
 # - ARM64 architecture has specific compilation and linking considerations
 # - These tests catch regressions from external changes (system libs, Ruby updates)
@@ -22,7 +22,7 @@
 # - Validates that removing build tools doesn't break precompiled usage
 #
 # EXTENDED COMPATIBILITY TESTING:
-# - Edge case Ruby versions: 4.0, JRuby-10.0 on ARM64
+# - Edge case Ruby versions: 4.1.0-preview1, JRuby-10.0 on ARM64
 # - Integration specs testing system library compatibility
 # - Both compilation and precompiled flows for comprehensive coverage
 # - Cross-platform compatibility validation for aarch64 architecture
@@ -151,8 +151,6 @@ jobs:
         include:
           - ruby: '3.4'
             coverage: 'true'
-          - ruby: 'jruby-10.0'
-            continue-on-error: true
     runs-on: ubuntu-${{ matrix.ubuntu-version }}-arm
     steps:
       - name: Disable needrestart
@@ -202,11 +200,9 @@ jobs:
       - name: Install dependencies
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
           bundle install
       - name: Build gem with mini_portile
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
           set -e
           cd ext && bundle exec rake
@@ -220,7 +216,6 @@ jobs:
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
           KAFKA_SSL_ENABLED: "true"
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
           bundle exec rake test
 
@@ -228,12 +223,7 @@ jobs:
         run: bin/verify_kafka_warnings
 
       - name: Run integration specs (compiled flow)
-        continue-on-error: ${{ matrix.continue-on-error || false }}
-        run: |
-          for file in $(ls spec/integrations/*_spec.rb); do
-            echo "Running $file with Ruby ${{ matrix.ruby }}";
-            bundle exec ruby "$file" || exit 1;
-          done
+        run: bin/integrations
 
   specs_precompiled:
     timeout-minutes: 60
@@ -340,11 +330,7 @@ jobs:
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
           RDKAFKA_PRECOMPILED: "true"
-        run: |
-          for file in $(ls spec/integrations/*_spec.rb); do
-            echo "Running $file with Ruby ${{ matrix.ruby }} (precompiled)";
-            bundle exec ruby "$file" || exit 1;
-          done
+        run: bin/integrations
 
   ci-success:
     name: CI Linux Complementary Ubuntu aarch64 GNU Success
