@@ -19,9 +19,10 @@ module Rdkafka
   #   and it is not recommended for production use.
   #
   # @note The share consumer handle is **not thread-safe by design** (matching KIP-932): use one
-  #   share consumer per thread. librdkafka enforces this and calls from a second thread raise
-  #   an `RdkafkaError` with code `conflict`. This class is deliberately not built on
-  #   {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
+  #   share consumer per thread. librdkafka rejects a call such as {#poll} or {#subscription} with
+  #   an `RdkafkaError` with code `conflict` only while another thread is inside such a call;
+  #   {#events_poll} and {#events_poll_nb} are never rejected. This class is deliberately not built
+  #   on {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
   #   are all serviced from within {#poll}, or from {#events_poll} when the caller is not polling
   #   for records) and the native handle must never be used from a polling thread, so only the
   #   {#close} interaction is synchronized here. {#close} may be called from any thread and waits
@@ -46,6 +47,13 @@ module Rdkafka
     }.freeze
 
     private_constant :ACKNOWLEDGE_TYPES
+
+    # Defers every asynchronous interrupt (`Thread#raise`, `Thread#kill`) for the decrement of the
+    # operations in progress counter. Frozen and `compare_by_identity`, so MRI uses it without
+    # copying it on every call.
+    DEFER_INTERRUPTS = { Object => :never }.compare_by_identity.freeze
+
+    private_constant :DEFER_INTERRUPTS
 
     # State shared with the GC finalizer. Carrying the registered acknowledgement commit FFI
     # function next to the native handle guarantees its native trampoline outlives the consumer
@@ -606,8 +614,8 @@ module Rdkafka
 
     # Executes a block with the native share handle while tracking the call so {#close} cannot
     # tear the handle down mid-call from another thread. New calls wait while close runs, so once
-    # close is draining no new call can slip in; librdkafka's own single-owner gate still rejects
-    # genuinely concurrent API calls.
+    # close is draining no new call can slip in. librdkafka's `conflict` check runs inside the
+    # block, so a rejected call is still counted.
     #
     # @param method [Symbol] public method name, used for the ClosedConsumerError
     # @yield [FFI::Pointer] the native share handle
@@ -617,12 +625,18 @@ module Rdkafka
       # (the only internal holder) - the handle is going away, so reject before tracking
       raise Rdkafka::ClosedConsumerError.new(method) if @access_mutex.owned?
 
-      @access_mutex.synchronize do
-        @operations_done.wait(@access_mutex) while @closing
-        @operations_in_progress += 1
-      end
+      # Set in the same step as the increment, so the `ensure` undoes only an increment that
+      # happened, even when `Thread#raise`, `Timeout` or `Thread#kill` interrupts this method
+      counted = false
+      released = false
 
       begin
+        @access_mutex.synchronize do
+          @operations_done.wait(@access_mutex) while @closing
+          @operations_in_progress += 1
+          counted = true
+        end
+
         native = @state.native
 
         # nil handle => closed; different pid => inherited by a forked child, where librdkafka is
@@ -631,11 +645,52 @@ module Rdkafka
 
         yield(native)
       ensure
-        @access_mutex.synchronize do
-          @operations_in_progress -= 1
-          @operations_done.broadcast if @closing && @operations_in_progress.zero?
+        # Deferred from the first step of the `ensure`: an interrupt delivered before the decrement
+        # would skip it and leave `#close` waiting forever. Inline, not in `#release_operation`: an
+        # extra method call costs every call
+        begin
+          Thread.handle_interrupt(DEFER_INTERRUPTS) do
+            if counted
+              # Not `lock` / `unlock`: a signal trap handler still runs (and can raise) under the mask
+              @access_mutex.synchronize do
+                @operations_in_progress -= 1
+                counted = false
+                @operations_done.broadcast if @closing && @operations_in_progress.zero?
+              end
+            end
+
+            released = true
+          end
+        ensure
+          release_operation(counted) unless released
         end
       end
+    end
+
+    # Finishes the release of `#with_native` when a signal trap handler raised during it
+    #
+    # A trap handler still runs (and can raise) under the mask, so the `ensure` calls this method
+    # again until the release is done, then the error propagates.
+    #
+    # @param counted [Boolean] whether the counter still has to be decremented
+    def release_operation(counted)
+      released = false
+
+      Thread.handle_interrupt(DEFER_INTERRUPTS) do
+        # Not `lock` / `unlock`: a raise in a trap handler would leave the lock held
+        @access_mutex.synchronize do
+          if counted
+            @operations_in_progress -= 1
+            counted = false
+          end
+
+          @operations_done.broadcast if @closing && @operations_in_progress.zero?
+        end
+
+        released = true
+      end
+    ensure
+      release_operation(counted) unless released
     end
 
     # Performs the share-specific native token set call, reusing the buffer and extension
