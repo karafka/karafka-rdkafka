@@ -14,7 +14,8 @@
 # - consumer in a trap: `list_offsets`, with the GC run from a signal trap handler, where MRI runs
 #   the finalizer unable to take a mutex
 #
-# No broker is required: it uses librdkafka's mock cluster.
+# No broker is required: it uses librdkafka's mock cluster. Skipped on JRuby, where a client is
+# not garbage collected.
 #
 # Exit codes:
 # - 0: in every scenario the blocked `wait` raised `destroy` once the client was garbage collected
@@ -23,6 +24,9 @@
 
 require_relative "support/mock_cluster"
 require_relative "support/blocked_waiter"
+
+# JRuby 10.0 does not collect a dropped client, so its GC finalizer never runs there
+exit if defined?(JRUBY_VERSION)
 
 TOPIC = "it-client-gc-pending-#{rand(1_000_000)}"
 GROUP_ID = "it-client-gc-pending"

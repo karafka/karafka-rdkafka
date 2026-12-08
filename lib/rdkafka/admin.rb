@@ -76,7 +76,7 @@ module Rdkafka
           next if native_kafka.closed?
 
           native_kafka.close
-          # In a trap context the close leaves a busy handle to a later closer, and its operations
+          # In a trap context the close can leave a busy native client open, and its operations
           # can still be resolved
           Helpers::HandleTracking.fail_unresolved(handles, handles_mutex) if native_kafka.closed?
         end
