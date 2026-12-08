@@ -3,27 +3,33 @@
 # This integration test verifies that a consumer survives a group assignment with a topic name
 # longer than librdkafka accepts (512 bytes), and that `Consumer#assign` with such a name raises.
 #
-# A raw protocol client joins the group first, so the mock coordinator elects it leader, and its
-# SyncGroup assigns a 513 bytes topic to the consumer. The coordinator forwards the assignment as
-# it is.
+# Classic protocol: a raw protocol client joins the group first, so the mock coordinator elects
+# it leader, and its SyncGroup assigns a topic to the consumer. The coordinator forwards the
+# assignment as it is. Next-generation protocol (KIP-848): the mock broker has a 513 bytes topic
+# and the consumer subscribes to a regex matching it.
 #
 # Scenarios:
-# - a consumer without a rebalance listener (librdkafka assigns the partitions itself)
-# - a consumer with a rebalance listener (the partitions go through the rebalance callback)
-# - `Consumer#assign` with a too long topic name
+# - classic, 513 bytes topic, no rebalance listener: not assigned, the consumer rejoins
+# - classic, 513 bytes topic, rebalance listener: not assigned, the listener does not get it
+# - classic, 512 bytes topic: assigned
+# - KIP-848, 513 bytes topic, no rebalance listener: not assigned, the failure is logged
+# - KIP-848, 513 bytes topic, rebalance listener: the listener gets it, not assigned
+# - `Consumer#assign` with a 513 bytes topic after a valid assign: raises `invalid_arg`, the
+#   consumer has no assignment afterwards
 #
 # Uses librdkafka's mock cluster, so it needs no Kafka broker. A crash in librdkafka kills the
 # process with a signal instead of a 0 or 1 exit code.
 #
 # Exit codes:
-# - 0: the consumers kept polling and rejoined without the too long topic, and `#assign` raised
-#   `invalid_arg`
+# - 0: every scenario behaved as listed
 # - 1: otherwise
 
 require_relative "support/mock_cluster"
 require "securerandom"
+require "stringio"
 
 TOO_LONG = "a" * 513
+AT_LIMIT = "b" * 512
 TOPIC = "it-consumer-assignment-too-long-topic-name"
 POLL_AFTER_SYNC_SECONDS = 5
 
@@ -124,9 +130,12 @@ class AssignedTopicsListener
   end
 end
 
-def survives_too_long_assignment?(listener)
+# Runs a classic protocol rebalance in which the raw leader assigns partition 0 of the given
+# topic to the consumer, and yields the cluster and the consumer after polling for a while
+def with_classic_assignment(topic_name, listener)
   MockCluster.run do |cluster|
     cluster.create_topic(TOPIC, 1)
+    cluster.create_topic(AT_LIMIT, 1)
     cluster.start_request_tracking
     group_id = "it-too-long-assignment-#{SecureRandom.hex(6)}"
     leader = RawGroupLeader.new(cluster.bootstrap_servers, group_id)
@@ -137,7 +146,7 @@ def survives_too_long_assignment?(listener)
     consumer = config.consumer
 
     begin
-      consumer.subscribe(TOPIC)
+      consumer.subscribe(TOPIC, AT_LIMIT)
       consumer.poll(100) while joining.alive?
 
       return false unless joining.value.zero?
@@ -151,21 +160,15 @@ def survives_too_long_assignment?(listener)
       end
 
       syncing = Thread.new do
-        leader.sync(leader.other_member_ids.first => TOO_LONG, leader.member_id => TOPIC)
+        leader.sync(leader.other_member_ids.first => topic_name, leader.member_id => TOPIC)
       end
       consumer.poll(100) while syncing.alive?
 
       return false unless syncing.value.zero?
 
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + POLL_AFTER_SYNC_SECONDS
-      consumer.poll(100) while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      poll_for(consumer, POLL_AFTER_SYNC_SECONDS)
 
-      return false if consumer.assignment.to_h.key?(TOO_LONG)
-      return false if listener&.topics&.include?(TOO_LONG)
-      # The leader's join, the consumer's join and its rejoin after the rejected assignment
-      return false unless cluster.request_timestamps(:join_group).size >= 3
-
-      true
+      yield(cluster, consumer)
     ensure
       leader.close
       consumer.close
@@ -173,23 +176,88 @@ def survives_too_long_assignment?(listener)
   end
 end
 
+# Subscribes a next-generation protocol (KIP-848) consumer to a regex matching a 513 bytes topic
+# the mock broker has, and yields the consumer and its log after polling for a while
+def with_consumer_protocol_assignment(listener)
+  MockCluster.run do |cluster|
+    cluster.create_topic(TOO_LONG, 1)
+    log = StringIO.new
+    Rdkafka::Config.logger = Logger.new(log)
+
+    config = cluster.config(
+      "group.id": "it-too-long-kip848-#{SecureRandom.hex(6)}",
+      "group.protocol": "consumer"
+    )
+    config.consumer_rebalance_listener = listener if listener
+    consumer = config.consumer
+
+    begin
+      consumer.subscribe("^a+$")
+      poll_for(consumer, POLL_AFTER_SYNC_SECONDS)
+
+      yield(consumer, log.string)
+    ensure
+      consumer.close
+      Rdkafka::Config.logger = Logger.new($stdout)
+    end
+  end
+end
+
+def poll_for(consumer, seconds)
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+  consumer.poll(100) while Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+end
+
 def assign_raises_invalid_arg?
   MockCluster.run do |cluster|
+    cluster.create_topic(TOPIC, 1)
     consumer = cluster.config("group.id": "it-too-long-assign-#{SecureRandom.hex(6)}").consumer
 
     begin
+      valid = Rdkafka::Consumer::TopicPartitionList.new
+      valid.add_topic(TOPIC, [0])
+      consumer.assign(valid)
+
+      return false unless consumer.assignment.to_h.key?(TOPIC)
+
       list = Rdkafka::Consumer::TopicPartitionList.new
+      list.add_topic(TOPIC, [0])
       list.add_topic(TOO_LONG, [0])
       consumer.assign(list)
       false
     rescue Rdkafka::RdkafkaError => e
-      e.code == :invalid_arg && !consumer.assignment.to_h.key?(TOO_LONG)
+      # The failed assign leaves the consumer without an assignment
+      e.code == :invalid_arg && consumer.assignment.empty?
     ensure
       consumer.close
     end
   end
 end
 
-exit(1) unless survives_too_long_assignment?(nil)
-exit(1) unless survives_too_long_assignment?(AssignedTopicsListener.new)
+exit(1) unless with_classic_assignment(TOO_LONG, nil) do |cluster, consumer|
+  # The leader's join, the consumer's join and its rejoin after the rejected assignment
+  !consumer.assignment.to_h.key?(TOO_LONG) &&
+    cluster.request_timestamps(:join_group).size >= 3
+end
+
+listener = AssignedTopicsListener.new
+exit(1) unless with_classic_assignment(TOO_LONG, listener) do |_cluster, consumer|
+  !consumer.assignment.to_h.key?(TOO_LONG) && !listener.topics.include?(TOO_LONG)
+end
+
+exit(1) unless with_classic_assignment(AT_LIMIT, nil) do |_cluster, consumer|
+  consumer.assignment.to_h.key?(AT_LIMIT)
+end
+
+exit(1) unless with_consumer_protocol_assignment(nil) do |consumer, log|
+  consumer.assignment.empty? && log.include?("has an invalid topic name")
+end
+
+listener = AssignedTopicsListener.new
+exit(1) unless with_consumer_protocol_assignment(listener) do |consumer, log|
+  # The rebalance callback gets the partitions, but assigning them fails
+  consumer.assignment.empty? && listener.topics == [TOO_LONG] &&
+    log.include?("has an invalid topic name")
+end
+
 exit(1) unless assign_raises_invalid_arg?
