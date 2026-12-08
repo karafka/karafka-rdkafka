@@ -673,7 +673,7 @@ module Rdkafka
             @owner_operations -= 1
           end
         end
-      elsif owner != false && !owner&.alive? && !@access_mutex.owned?
+      elsif (owner ? !owner.alive? : owner.nil?) && !@access_mutex.owned?
         # Claim the consumer for the first thread to use it, and again once that thread has died,
         # so a consumer that outlives its thread is not stuck on the slow path. The owner is read
         # before the lock so that calls from other threads take no extra lock while it lives. A

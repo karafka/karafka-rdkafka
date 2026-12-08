@@ -136,13 +136,14 @@ module Rdkafka
             @owner_operations -= 1
           end
         end
-      elsif owner != false && !@access_mutex.owned?
+      elsif (owner ? !owner.alive? : owner.nil?) && !@access_mutex.owned?
         # Claim the handle for the first thread to use it from outside `#synchronize`, and again
         # once that thread has died, so a handle that outlives its thread is not stuck on the slow
-        # path forever. A nested call already holds `@access_mutex`: claiming there would deadlock
-        # (Ruby's mutex is not reentrant) and would let an exclusive operation on an arbitrary
-        # thread steal ownership, so nested calls just take the slow path, which handles a held
-        # lock.
+        # path forever. The owner is read before the lock so that calls from other threads take no
+        # extra lock while it lives. A nested call already holds `@access_mutex`: claiming there
+        # would deadlock (Ruby's mutex is not reentrant) and would let an exclusive operation on an
+        # arbitrary thread steal ownership, so nested calls just take the slow path, which handles
+        # a held lock.
         claim_owner(@access_mutex)
       end
 
