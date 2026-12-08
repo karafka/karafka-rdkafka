@@ -66,12 +66,7 @@ def with_duplicate_assignment(listener: nil, protocol: "range")
       return false unless joining.value.zero?
       return false unless leader.other_member_ids.size == 1
 
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
-      while cluster.request_timestamps(:sync_group).empty?
-        return false if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-
-        consumer.poll(100)
-      end
+      return false unless cluster.wait_for_request(:sync_group, timeout_in_seconds: 10)
 
       syncing = Thread.new do
         leader.sync(

@@ -92,6 +92,11 @@ class RawGroupLeader
 
   private
 
+  # Sends a request (v0, header v1) and reads its response
+  #
+  # @param api_key [Integer] Kafka protocol API key
+  # @param payload [String] encoded request body
+  # @return [String] response body, without the correlation id
   def request(api_key, payload)
     @correlation_id += 1
     message = [api_key, 0, @correlation_id].pack("s>s>l>") + str("raw-group-leader") + payload
@@ -100,14 +105,21 @@ class RawGroupLeader
     response.byteslice(4..)
   end
 
+  # @param value [String] value to encode
+  # @return [String] the value as a Kafka protocol STRING (INT16 length prefix)
   def str(value)
     [value.bytesize].pack("s>") + value
   end
 
+  # @param value [String] value to encode
+  # @return [String] the value as Kafka protocol BYTES (INT32 length prefix)
   def bytes(value)
     [value.bytesize].pack("l>") + value
   end
 
+  # @param data [String] encoded response
+  # @param offset [Integer] byte offset of a Kafka protocol STRING in the data
+  # @return [Array(String, Integer)] the string and the offset right after it
   def read_str(data, offset)
     size = data.byteslice(offset, 2).unpack1("s>")
     [data.byteslice(offset + 2, size), offset + 2 + size]
