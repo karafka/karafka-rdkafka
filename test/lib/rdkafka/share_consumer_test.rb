@@ -732,7 +732,6 @@ describe Rdkafka::ShareConsumer do
       end
     end
 
-    # There is no fast path where there is no GVL to make one plain ivar write safe
     before { skip "The fast path is MRI-only" unless RUBY_ENGINE == "ruby" }
 
     context "when used from one thread" do
