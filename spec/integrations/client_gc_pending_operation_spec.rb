@@ -4,15 +4,11 @@
 # timeout, returns with `destroy` when the admin or consumer that started the operation is garbage
 # collected without `close`.
 #
-# librdkafka drops the result of a request that is in flight when the client is destroyed, so the
-# GC finalizer has to fail the tracked handles as `#close` does.
-#
 # Scenarios, each on its own mock cluster with the response to the request delayed, so the request
 # is sent and waits for the response when the client is garbage collected:
 # - admin: `alter_consumer_group_offsets`
 # - consumer: `list_offsets`
-# - consumer in a trap: `list_offsets`, with the GC run from a signal trap handler, where MRI runs
-#   the finalizer unable to take a mutex
+# - consumer in a trap: `list_offsets`, with the GC run from a signal trap handler
 #
 # No broker is required: it uses librdkafka's mock cluster.
 #
