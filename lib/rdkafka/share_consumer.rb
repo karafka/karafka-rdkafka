@@ -53,7 +53,18 @@ module Rdkafka
     # copying it on every call.
     DEFER_INTERRUPTS = { Object => :never }.compare_by_identity.freeze
 
-    private_constant :DEFER_INTERRUPTS
+    # How long `#close` waits between checks of the owner thread's operations counter, which is
+    # changed outside `@access_mutex` and never signalled. It waits for an owner call for as long
+    # as that call takes, because it can be as slow as the native call it wraps: a `poll` with a
+    # large timeout, a blocking commit.
+    EXCLUSIVE_WAIT_STEP = 0.05
+
+    # How long `#close` waits for the owner thread's operations counter before logging that it is
+    # still waiting, naming the owner thread and its backtrace. Waiting is not a failure, so it
+    # keeps waiting. The log is what makes a count that never drains diagnosable while it waits.
+    EXCLUSIVE_WAIT_WARN = 30.0
+
+    private_constant :DEFER_INTERRUPTS, :EXCLUSIVE_WAIT_STEP, :EXCLUSIVE_WAIT_WARN
 
     # State shared with the GC finalizer. Carrying the registered acknowledgement commit FFI
     # function next to the native handle guarantees its native trampoline outlives the consumer
@@ -117,6 +128,12 @@ module Rdkafka
       # Number of calls currently using the native handle, changed only under `@access_mutex`, so
       # no update is lost on Rubies without a GVL (JRuby)
       @operations_in_progress = 0
+      # Single-owner fast path (see `#with_native`): the first thread that used the handle, and
+      # how many calls it has in flight. `@owner_operations` is written only by its owner thread
+      # and never under a lock: MRI's GVL makes a plain ivar update by a single writer atomic,
+      # which is what takes the mutex and the interrupt deferral off the owner's calls.
+      @owner = nil
+      @owner_operations = 0
 
       ObjectSpace.define_finalizer(self, self.class.finalizer(@state))
     end
@@ -587,6 +604,44 @@ module Rdkafka
       # calls out.
       @operations_done.wait(@access_mutex) until @operations_in_progress.zero?
 
+      # Owner calls are counted outside `@access_mutex` and never broadcast, so they are waited on
+      # with a short clock instead of on the condition variable. There is no timeout here and
+      # there must not be one: an owner call can legitimately take as long as the native call it
+      # wraps. A count left behind by a thread that has since died is dropped: an interrupt
+      # skipped its decrement, and a dead thread cannot have a call in flight any more.
+      if @owner_operations.positive?
+        began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        reported = false
+
+        while @owner_operations.positive?
+          owner = @owner
+
+          break unless owner.alive?
+
+          # A `#close` from inside the owner's own call (e.g. from a callback) has that call below
+          # it on the stack, so the count cannot drain. Without a fiber scheduler no other fiber
+          # can drain it either: wait the way the full protocol does there, forever and visible
+          # to Ruby's deadlock detection, instead of polling the clock.
+          if owner.equal?(Thread.current) && Fiber.scheduler.nil?
+            @operations_done.wait(@access_mutex)
+            next
+          end
+
+          @operations_done.wait(@access_mutex, EXCLUSIVE_WAIT_STEP)
+          next if reported
+          next if Process.clock_gettime(Process::CLOCK_MONOTONIC) - began < EXCLUSIVE_WAIT_WARN
+
+          reported = true
+          Rdkafka::Config.logger.warn(
+            "waiting to close the share consumer: #{owner.inspect} " \
+            "has #{@owner_operations} operation(s) in flight. If this never resolves, a " \
+            "Thread#raise, Timeout or raising signal trap skipped the decrement of a " \
+            "fast-path operation. Owner backtrace: " \
+            "#{Array(owner.backtrace).first(5).join(" | ")}"
+          )
+        end
+      end
+
       native = @state.native
 
       # Lost the race against a concurrent close that already finished
@@ -617,10 +672,76 @@ module Rdkafka
     # close is draining no new call can slip in. librdkafka's `conflict` check runs inside the
     # block, so a rejected call is still counted.
     #
+    # Fast path: when the caller is the thread that owns this consumer - the normal case, since a
+    # share consumer is used from one thread - the call is counted in `@owner_operations`, which
+    # only the owner writes, so neither `@access_mutex` nor `Thread.handle_interrupt` is needed.
+    # {#close} still sees the call, because it drains that counter too.
+    #
+    # A `Thread#raise`, `Timeout` or a raising `trap` can still skip the decrement: the window is
+    # the couple of bytecodes between the increment and the `ensure` being established. It is
+    # deliberately left as a count that is too high rather than one that is too low - closing then
+    # waits and reports it, whereas a count that is too low would let the handle be destroyed under
+    # a live native call. A count left behind by a thread that has since died is dropped, so a
+    # `Thread#kill` during `poll` still lets {#close} return. Rubies without a GVL keep the full
+    # protocol, where the deferral is what makes a killed thread's decrement run at all.
+    #
+    # Ownership is per thread, so every fiber of the owner thread shares the fast path. That is
+    # safe because the counter, not the identity check, is what holds {#close} off, and each fiber
+    # balances its own increment.
+    #
     # @param method [Symbol] public method name, used for the ClosedConsumerError
     # @yield [FFI::Pointer] the native share handle
     # @raise [ClosedConsumerError] when the consumer is closed or closing
-    def with_native(method)
+    def with_native(method, &block)
+      owner = @owner
+      thread = Thread.current
+
+      if thread.equal?(owner)
+        # Increment before reading `@closing`, so a `#close` that starts in between either sees
+        # this increment or makes this branch see the flag. The other order would let the call
+        # use the handle while it is being destroyed.
+        @owner_operations += 1
+
+        if @closing
+          @owner_operations -= 1
+        else
+          begin
+            native = @state.native
+
+            raise Rdkafka::ClosedConsumerError.new(method) if native.nil? || @state.creator_pid != Process.pid
+
+            return yield(native)
+          ensure
+            @owner_operations -= 1
+          end
+        end
+      elsif (owner.nil? || !owner.alive?) && !@access_mutex.owned?
+        # Claim the consumer for the first thread to use it, and again once that thread has died,
+        # so a consumer that outlives its thread is not stuck on the slow path. The owner is read
+        # before the lock so that calls from other threads pay nothing extra while it lives. A
+        # caller that holds `@access_mutex` is inside `#close` and is rejected by the slow path.
+        @access_mutex.synchronize do
+          current = @owner
+          next unless current.nil? || !current.alive?
+
+          # Anything a dead owner left in the counter was skipped by an interrupt, and waiting for
+          # it would wait forever
+          @owner_operations = 0
+          @owner = thread
+        end
+      end
+
+      slow_with_native(method, &block)
+    end
+
+    # Executes a block with the native share handle under the full lock protocol
+    #
+    # Used by every thread other than the owner, and by the owner while {#close} runs.
+    #
+    # @param method [Symbol] public method name, used for the ClosedConsumerError
+    # @yield [FFI::Pointer] the native share handle
+    # @raise [ClosedConsumerError] when the consumer is closed or closing
+    def slow_with_native(method)
       # Owning the mutex here means re-entry from a callback fired during #close's teardown
       # (the only internal holder) - the handle is going away, so reject before tracking
       raise Rdkafka::ClosedConsumerError.new(method) if @access_mutex.owned?
@@ -667,7 +788,16 @@ module Rdkafka
       end
     end
 
-    # Finishes the release of `#with_native` when a signal trap handler raised during it
+    # The fast path counts calls in a plain ivar written only by the owner thread, which is only
+    # safe under a GVL: it keeps one Ruby thread executing at a time. Without one, use the full
+    # mutex protocol, where `Thread.handle_interrupt` is also what makes a killed thread's
+    # decrement run.
+    unless RUBY_ENGINE == "ruby"
+      remove_method(:with_native)
+      alias_method :with_native, :slow_with_native
+    end
+
+    # Finishes the release of `#slow_with_native` when a signal trap handler raised during it
     #
     # A trap handler still runs (and can raise) under the mask, so the `ensure` calls this method
     # again until the release is done, then the error propagates.
