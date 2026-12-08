@@ -8,7 +8,7 @@
 - [Fix] Stop `close` from hanging when a callback on the polling thread (a delivery report, the oauthbearer token refresh) uses the client while `close` runs.
 - [Fix] Fail a `Consumer#list_offsets` whose request is in flight at `Consumer#close` with `destroy`, instead of leaving `wait` on its handle blocked until its timeout. Ported from rdkafka-ruby (#1144).
 - [Fix] Release an idle consumer's native handle from its GC finalizer also in a trap context. Before, the finalizer raised `ThreadError` and left librdkafka running, which takes the process down when Ruby exits.
-- [Fix] Keep `ShareConsumer#close` from hanging forever after a thread using the share consumer was killed or interrupted, or a signal `trap` handler raised during a call.
+- [Fix] Keep `ShareConsumer#close` from hanging forever after a thread using the share consumer was killed. Also after a call was interrupted or a signal `trap` handler raised during it, for calls from a thread other than the share consumer's first user and on Rubies without a GVL.
 
 ## 0.32.3 (2026-11-30)
 - **[Feature]** Add `#on_offsets_commit_succeeded(list)` to the offset commit listener, called only for a successful commit, and `#offsets_commit_succeeded_listened?` to skip it per commit. For `commit(nil)` the list has every assigned partition (nil offset where nothing was committed).

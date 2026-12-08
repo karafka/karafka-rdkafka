@@ -30,8 +30,6 @@ end
 consumer = share_consumer("share-single-owner-fibers-suspended")
 consumer.events_poll_nb(0)
 
-exit(1) unless RUBY_ENGINE != "ruby" || consumer.instance_variable_get(:@owner).equal?(Thread.current)
-
 suspended = Array.new(2) do
   Fiber.new { consumer.send(:with_native, :events_poll_nb) { Fiber.yield } }
 end

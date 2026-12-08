@@ -880,6 +880,85 @@ describe Rdkafka::ShareConsumer do
       end
     end
 
+    context "when close starts between the owner's increment and its check of the closing flag" do
+      it "keeps the owner call off the handle until close has destroyed it" do
+        consumer = share_consumer
+        ran = false
+        outcome = nil
+
+        owner = park_worker_at_line(described_class.instance_method(:with_native), "@owner_operations += 1") do
+          consumer.subscription
+          consumer.send(:with_native, :subscription) { ran = true }
+          outcome = :ran
+        rescue Rdkafka::ClosedConsumerError
+          outcome = :closed
+        end
+
+        closer = park_worker_on(:c_call, call: 1, client_call: -> { consumer.close }) do |tp|
+          tp.method_id == :rd_kafka_share_destroy
+        end
+
+        owner.release << true
+
+        assert_nil(owner.thread.join(0.5))
+        assert_same(false, ran)
+
+        finish_parked_worker(closer)
+
+        refute_nil(owner.thread.join(10))
+        owner.trace.disable
+
+        assert_equal(:closed, outcome)
+        assert_same(true, consumer.closed?)
+      end
+    end
+
+    context "when a call holds the access mutex" do
+      it "raises ClosedConsumerError when nothing owns the consumer yet" do
+        access_mutex = share_consumer.instance_variable_get(:@access_mutex)
+
+        access_mutex.synchronize do
+          assert_raises(Rdkafka::ClosedConsumerError) { share_consumer.subscription }
+        end
+      end
+
+      it "raises ClosedConsumerError when the owner has died" do
+        consumer = share_consumer
+        Thread.new { consumer.subscription }.join
+        access_mutex = consumer.instance_variable_get(:@access_mutex)
+
+        access_mutex.synchronize do
+          assert_raises(Rdkafka::ClosedConsumerError) { consumer.subscription }
+        end
+      end
+    end
+
+    context "when a fiber scheduler runs the owner thread" do
+      it "lets close from another fiber wait for an owner call suspended in the scheduler" do
+        consumer = share_consumer
+        closed = false
+
+        runner = Thread.new do
+          Fiber.set_scheduler(TestFiberScheduler.new)
+
+          Fiber.schedule do
+            consumer.subscription
+            consumer.send(:with_native, :subscription) { sleep(0.2) }
+          end
+
+          Fiber.schedule do
+            consumer.close
+            closed = consumer.closed?
+          end
+        end
+
+        refute_nil(runner.join(10))
+        assert_same(true, closed)
+      ensure
+        runner&.kill
+      end
+    end
+
     context "when the owner calls while close waits for another thread" do
       it "waits for close and raises instead of using the handle" do
         consumer = share_consumer

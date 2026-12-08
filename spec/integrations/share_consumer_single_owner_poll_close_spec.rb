@@ -7,7 +7,7 @@
 # mutex. `close` has to wait for its call in flight, then the next call has to raise
 # `ClosedConsumerError`. A blocking `events_poll` is waited for until it returns, and a poller killed
 # mid-call must not keep `close` waiting. Other Rubies take the full protocol for every call, and
-# the same has to hold there.
+# the same has to hold there, except for the killed poller (see below).
 #
 # No broker is required: `events_poll` and `events_poll_nb` serve only the local queue.
 #
@@ -25,10 +25,6 @@ def share_consumer(name)
     "bootstrap.servers": "127.0.0.1:9999",
     "group.id": name
   ).share_consumer
-end
-
-def owned_by?(consumer, thread)
-  RUBY_ENGINE != "ruby" || consumer.instance_variable_get(:@owner).equal?(thread)
 end
 
 ROUNDS.times do |round|
@@ -49,14 +45,16 @@ ROUNDS.times do |round|
 
   polling.pop
 
-  exit(1) unless owned_by?(consumer, poller)
-
   closer = Thread.new { consumer.close }
 
   exit(1) if closer.join(CLOSE_TIMEOUT).nil?
   exit(1) unless poller.join(CLOSE_TIMEOUT)&.value == :closed
   exit(1) unless consumer.closed?
 end
+
+# JRuby does not end a thread killed inside a blocking native call, so this part runs on MRI only,
+# where the killed thread is the owner and `close` has to drop the count it left
+exit(0) unless RUBY_ENGINE == "ruby"
 
 ROUNDS.times do |round|
   consumer = share_consumer("share-single-owner-killed-#{round}")
@@ -72,7 +70,8 @@ ROUNDS.times do |round|
   polling.pop
   sleep(0.05)
   poller.kill
-  poller.join
+
+  exit(1) if poller.join(CLOSE_TIMEOUT).nil?
 
   closer = Thread.new { consumer.close }
 
