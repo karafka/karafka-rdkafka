@@ -14,8 +14,7 @@
 # - consumer in a trap: `list_offsets`, with the GC run from a signal trap handler, where MRI runs
 #   the finalizer unable to take a mutex
 #
-# No broker is required: it uses librdkafka's mock cluster. Skipped on JRuby, where a client is
-# not garbage collected.
+# No broker is required: it uses librdkafka's mock cluster.
 #
 # Exit codes:
 # - 0: in every scenario the blocked `wait` raised `destroy` once the client was garbage collected
@@ -25,8 +24,14 @@
 require_relative "support/mock_cluster"
 require_relative "support/blocked_waiter"
 
-# JRuby 10.0 does not collect a dropped client, so its GC finalizer never runs there
-exit if defined?(JRUBY_VERSION)
+# `GC.start` does not collect a dropped client on JRuby, a JVM collection does
+if defined?(JRUBY_VERSION)
+  require "java"
+
+  COLLECT_GARBAGE = -> { java.lang.System.gc }
+else
+  COLLECT_GARBAGE = -> { GC.start }
+end
 
 TOPIC = "it-client-gc-pending-#{rand(1_000_000)}"
 GROUP_ID = "it-client-gc-pending"
@@ -53,7 +58,7 @@ SCENARIOS = {
   consumer_in_trap: [:list_offsets, true, CONSUMER_LIST_OFFSETS]
 }.freeze
 
-trap("USR1") { GC.start }
+trap("USR1") { COLLECT_GARBAGE.call }
 
 SCENARIOS.each_value do |api, in_trap, start|
   MockCluster.run do |cluster|
@@ -76,7 +81,7 @@ SCENARIOS.each_value do |api, in_trap, start|
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DEADLINE
 
     while waiter.alive? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
-      in_trap ? Process.kill("USR1", Process.pid) : GC.start
+      in_trap ? Process.kill("USR1", Process.pid) : COLLECT_GARBAGE.call
       waiter.join(0.1)
     end
 
