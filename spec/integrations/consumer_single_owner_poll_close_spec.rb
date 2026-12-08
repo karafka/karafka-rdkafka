@@ -20,8 +20,7 @@ require "rdkafka"
 $stdout.sync = true
 
 # The fast path exists only where a GVL keeps one Ruby thread running at a time. Elsewhere
-# every `#with_inner` call takes `#slow_with_inner`, no owner is claimed, and there is nothing
-# here to watch.
+# `#with_inner` is `#slow_with_inner`, `@owner` is never set, and there is nothing here to watch.
 unless RUBY_ENGINE == "ruby"
   puts "PASS: skipped, the single-owner fast path is MRI-only"
   exit(0)

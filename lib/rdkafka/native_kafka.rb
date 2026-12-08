@@ -152,8 +152,7 @@ module Rdkafka
 
     # Executes a block with the inner native Kafka handle under the full lock protocol
     #
-    # Used by every thread other than the owner, by the owner while `#exclusively` runs, and for
-    # every call on Rubies without a GVL.
+    # Used by every thread other than the owner, and by the owner while `#exclusively` runs.
     #
     # @yield [FFI::Pointer] the inner native Kafka handle
     # @return [Object] the result of the block
@@ -206,6 +205,15 @@ module Rdkafka
           release_operation(owned, counted) unless released
         end
       end
+    end
+
+    # The fast path counts operations in a plain ivar written only by the owner thread, which is
+    # only safe under a GVL: it keeps one Ruby thread executing at a time. Without one, use the full
+    # mutex protocol, where `Thread.handle_interrupt` is also what makes a killed thread's
+    # decrement run.
+    unless RUBY_ENGINE == "ruby"
+      remove_method(:with_inner)
+      alias_method :with_inner, :slow_with_inner
     end
 
     # Executes a block while holding exclusive access to the native Kafka handle
