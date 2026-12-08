@@ -48,6 +48,7 @@ require_relative "support/admin_topic_auto_wait"
 require_relative "support/test_topics"
 require_relative "support/pointer_matchers"
 require_relative "support/stub_const_helper"
+require_relative "support/error_code_helpers"
 require_relative "support/test_fiber_scheduler"
 
 admin = KafkaConfigHelpers.rdkafka_config.admin
@@ -71,6 +72,7 @@ class Minitest::Spec
   include InterruptHelpers
   include PointerMatchers
   include StubConstHelper
+  include ErrorCodeHelpers
 
   class << self
     alias_method :context, :describe
