@@ -1,0 +1,18 @@
+# This patch is released under the 2-clause BSD license, same as librdkafka
+#
+# Upstream: not reported yet (the error log of a failed internal assign in
+# rd_kafka_rebalance_op() reads rkcg_group_assignment, which is NULL on a first
+# assignment, e.g. one that lists a partition twice).
+# Drop this patch once the bundled librdkafka includes that fix.
+#
+--- librdkafka_2.16.0/src/rdkafka_cgrp.c
++++ librdkafka_2.16.0/src/rdkafka_cgrp.c
+@@ -1522,7 +1522,7 @@
+                              err == RD_KAFKA_RESP_ERR__REVOKE_PARTITIONS
+                                  ? "unassign"
+                                  : "assign",
+-                             rkcg->rkcg_group_assignment->cnt,
++                             assignment->cnt,
+                              rd_kafka_error_string(error));
+                 rd_kafka_error_destroy(error);
+ 
