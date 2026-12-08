@@ -3,9 +3,10 @@
 ## 0.32.4 (Unreleased)
 - [Enhancement] Bump the bundled OpenSSL to `3.5.10` (LTS) for its security fixes. Ported from rdkafka-ruby (#1141).
 - [Enhancement] Build the bundled zstd with `-O3` in the glibc precompiled gems for faster zstd compression and decompression. Ported from rdkafka-ruby (#1147).
+- [Enhancement] Lower the per-message cost of consuming from a single thread, below its pre-`0.32.0` cost. Producers, admin and Rubies without a GVL are unchanged.
+- [Patch] Keep a consumer from crashing with a segmentation fault when its group assignment has a topic name longer than 512 bytes: it rejoins the group instead, and `Consumer#assign` with such a name raises `invalid_arg`, by patching the bundled librdkafka.
 - [Fix] Stop `close` from hanging when a callback on the polling thread (a delivery report, the oauthbearer token refresh) uses the client while `close` runs.
 - [Fix] Fail a `Consumer#list_offsets` whose request is in flight at `Consumer#close` with `destroy`, instead of leaving `wait` on its handle blocked until its timeout. Ported from rdkafka-ruby (#1144).
-- [Enhancement] Lower the per-message cost of consuming from a single thread, below its pre-`0.32.0` cost. Producers, admin and Rubies without a GVL are unchanged.
 - [Fix] Release an idle consumer's native handle from its GC finalizer also in a trap context. Before, the finalizer raised `ThreadError` and left librdkafka running, which takes the process down when Ruby exits.
 - [Fix] Keep `ShareConsumer#close` from hanging forever after a thread using the share consumer was killed or interrupted, or a signal `trap` handler raised during a call.
 

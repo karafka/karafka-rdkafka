@@ -1,0 +1,53 @@
+# This patch is released under the 2-clause BSD license, same as librdkafka
+#
+# Upstream: not reported yet (rd_kafka_assignment_add() locks the result of
+# rd_kafka_topic_partition_ensure_toppar() without a NULL check, and the classic
+# protocol SyncGroup MemberState parser does not check topic name lengths).
+# Drop this patch once librdkafka rejects an assigned topic name it cannot create.
+#
+--- librdkafka_2.16.0/src/rdkafka_assignment.c
++++ librdkafka_2.16.0/src/rdkafka_assignment.c
+@@ -1004,8 +1004,15 @@
+                 /* Get toppar object for each partition.
+                  * This is to make sure the rktp stays alive while unassigning
+                  * any previous assignment in the call to
+-                 * assignment_clear() below. */
+-                rd_kafka_topic_partition_ensure_toppar(rk, rktpar, rd_true);
++                 * assignment_clear() below.
++                 * There is none for an invalid topic name, e.g. one longer
++                 * than 512 bytes. */
++                if (!rd_kafka_topic_partition_ensure_toppar(rk, rktpar,
++                                                            rd_true))
++                        return rd_kafka_error_new(
++                            RD_KAFKA_RESP_ERR__INVALID_ARG,
++                            "%.*s [%" PRId32 "] has an invalid topic name",
++                            64, rktpar->topic, rktpar->partition);
+         }
+ 
+         /* Mark all partition objects as assigned and reset the stored
+--- librdkafka_2.16.0/src/rdkafka_cgrp.c
++++ librdkafka_2.16.0/src/rdkafka_cgrp.c
+@@ -1942,6 +1942,23 @@
+                 goto err_parse;
+         rd_kafka_buf_read_kbytes(rkbuf, &UserData);
+ 
++        /* rd_kafka_topic_new0() refuses names over 512 bytes, so such a
++         * partition can never get a toppar: reject the whole assignment. */
++        {
++                const rd_kafka_topic_partition_t *rktpar;
++                RD_KAFKA_TPLIST_FOREACH(rktpar, assignment) {
++                        if (strlen(rktpar->topic) > 512) {
++                                rd_kafka_log(rkcg->rkcg_rk, LOG_ERR, "GRPSYNC",
++                                             "Group \"%s\": assignment "
++                                             "contains a topic name longer "
++                                             "than 512 bytes",
++                                             rkcg->rkcg_group_id->str);
++                                err = RD_KAFKA_RESP_ERR__BAD_MSG;
++                                goto err;
++                        }
++                }
++        }
++
+ done:
+         rd_kafka_cgrp_update_session_timeout(rkcg, rd_true /*reset timeout*/);
+ 

@@ -25,7 +25,9 @@ class MockCluster
     metadata: 3,
     offset_commit: 8,
     offset_fetch: 9,
+    join_group: 11,
     leave_group: 13,
+    sync_group: 14,
     share_group_heartbeat: 76
   }.freeze
 
