@@ -38,6 +38,7 @@ module Rdkafka
     include Enumerable
     include Helpers::OAuth
     include Helpers::MessageBuildError
+    include Helpers::OwnerTracking
 
     # Mapping of friendly acknowledge types to their librdkafka enum values
     ACKNOWLEDGE_TYPES = {
@@ -53,24 +54,7 @@ module Rdkafka
     # copying it on every call.
     DEFER_INTERRUPTS = { Object => :never }.compare_by_identity.freeze
 
-    # How long `#close` waits between checks of the owner thread's operations counter, which is
-    # changed outside `@access_mutex` and never signalled. It waits for an owner call for as long
-    # as that call takes, because it can be as slow as the native call it wraps: a `poll` with a
-    # large timeout, a blocking commit.
-    EXCLUSIVE_WAIT_STEP = 0.05
-
-    # How long `#close` waits for the owner thread's operations counter before logging that it is
-    # still waiting, naming the owner thread and its backtrace. Waiting is not a failure, so it
-    # keeps waiting. The log is what makes a count that never drains diagnosable while it waits.
-    EXCLUSIVE_WAIT_WARN = 30.0
-
-    # Whether `#with_native` claims an owner thread whose calls skip the access mutex. The fast path
-    # counts calls in a plain ivar written only by the owner thread, which is only safe under a GVL:
-    # it keeps one Ruby thread executing at a time. Without one, every call takes the full mutex
-    # protocol, where `Thread.handle_interrupt` is also what makes a killed thread's decrement run.
-    SINGLE_OWNER = RUBY_ENGINE == "ruby"
-
-    private_constant :DEFER_INTERRUPTS, :EXCLUSIVE_WAIT_STEP, :EXCLUSIVE_WAIT_WARN, :SINGLE_OWNER
+    private_constant :DEFER_INTERRUPTS
 
     # State shared with the GC finalizer. Carrying the registered acknowledgement commit FFI
     # function next to the native handle guarantees its native trampoline outlives the consumer
@@ -135,11 +119,8 @@ module Rdkafka
       # no update is lost on Rubies without a GVL (JRuby)
       @operations_in_progress = 0
       # Single-owner fast path (see `#with_native`): the first thread that used the handle, and
-      # how many calls it has in flight. `@owner_operations` is written only by its owner thread
-      # and never under a lock: MRI's GVL makes a plain ivar update by a single writer atomic,
-      # which is what takes the mutex and the interrupt deferral off the owner's calls.
-      @owner = nil
-      @owner_operations = 0
+      # how many calls it has in flight
+      setup_owner_tracking(true)
 
       ObjectSpace.define_finalizer(self, self.class.finalizer(@state))
     end
@@ -610,43 +591,14 @@ module Rdkafka
       # calls out.
       @operations_done.wait(@access_mutex) until @operations_in_progress.zero?
 
-      # Owner calls are counted outside `@access_mutex` and never broadcast, so they are waited on
-      # with a short clock instead of on the condition variable. There is no timeout here and
-      # there must not be one: an owner call can legitimately take as long as the native call it
-      # wraps. A count left behind by a thread that has since died is dropped: an interrupt
-      # skipped its decrement, and a dead thread cannot have a call in flight any more.
-      if @owner_operations.positive?
-        began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        reported = false
-
-        while @owner_operations.positive?
-          owner = @owner
-
-          break unless owner.alive?
-
-          # A `#close` from inside the owner's own call (e.g. from a callback) has that call below
-          # it on the stack, so the count cannot drain. Without a fiber scheduler no other fiber
-          # can drain it either: wait the way the full protocol does there, forever and visible
-          # to Ruby's deadlock detection, instead of polling the clock.
-          if owner.equal?(Thread.current) && Fiber.scheduler.nil?
-            @operations_done.wait(@access_mutex)
-            next
-          end
-
-          @operations_done.wait(@access_mutex, EXCLUSIVE_WAIT_STEP)
-          next if reported
-          next if Process.clock_gettime(Process::CLOCK_MONOTONIC) - began < EXCLUSIVE_WAIT_WARN
-
-          reported = true
-          Rdkafka::Config.logger.warn(
-            "waiting to close the share consumer: #{owner.inspect} " \
-            "has #{@owner_operations} operation(s) in flight. If this never resolves, a " \
-            "Thread#raise, Timeout or raising signal trap skipped the decrement of a " \
-            "fast-path operation. Owner backtrace: " \
-            "#{Array(owner.backtrace).first(5).join(" | ")}"
-          )
-        end
-      end
+      # A `#close` from inside the owner's own call (e.g. from a callback) has that call below it
+      # on the stack, so it blocks on the condition variable there, as the full protocol does
+      wait_for_owner_operations(
+        @access_mutex,
+        @operations_done,
+        "close the share consumer",
+        block_in_own_operation: true
+      )
 
       native = @state.native
 
@@ -721,20 +673,12 @@ module Rdkafka
             @owner_operations -= 1
           end
         end
-      elsif SINGLE_OWNER && !owner&.alive? && !@access_mutex.owned?
+      elsif owner != false && !owner&.alive? && !@access_mutex.owned?
         # Claim the consumer for the first thread to use it, and again once that thread has died,
         # so a consumer that outlives its thread is not stuck on the slow path. The owner is read
         # before the lock so that calls from other threads take no extra lock while it lives. A
         # caller that holds `@access_mutex` is inside `#close` and is rejected below.
-        @access_mutex.synchronize do
-          current = @owner
-          next if current&.alive?
-
-          # Anything a dead owner left in the counter was skipped by an interrupt, and waiting for
-          # it would wait forever
-          @owner_operations = 0
-          @owner = thread
-        end
+        claim_owner(@access_mutex)
       end
 
       # The full protocol: calls from every thread other than the owner, from the owner while

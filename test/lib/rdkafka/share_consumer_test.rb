@@ -854,7 +854,7 @@ describe Rdkafka::ShareConsumer do
       end
 
       it "logs once that it is still waiting, naming the owner" do
-        stub_const("Rdkafka::ShareConsumer::EXCLUSIVE_WAIT_WARN", 0.2)
+        stub_const("Rdkafka::Helpers::OwnerTracking::EXCLUSIVE_WAIT_WARN", 0.2)
         consumer = share_consumer
         started = Queue.new
         finish = Queue.new
@@ -1048,7 +1048,7 @@ describe Rdkafka::ShareConsumer do
       3.times { share_consumer.subscription }
 
       assert_equal(1, share_consumer.send(:with_native, :subscription) { share_consumer.instance_variable_get(:@operations_in_progress) })
-      assert_nil(share_consumer.instance_variable_get(:@owner))
+      assert_same(false, share_consumer.instance_variable_get(:@owner))
     end
   end
 

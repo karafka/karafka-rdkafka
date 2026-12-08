@@ -575,8 +575,8 @@ describe Rdkafka::NativeKafka, "#with_inner single-owner fast path" do
     end
   end
 
-  # There is no fast path where there is no GVL to make one plain ivar write safe: `#with_inner` is
-  # `#slow_with_inner` there, and the alias does not go through the counter prepended above anyway
+  # There is no fast path where there is no GVL to make one plain ivar write safe: every call takes
+  # `#slow_with_inner` there
   before { skip "The fast path is MRI-only" unless RUBY_ENGINE == "ruby" }
 
   context "when a consumer is used from one thread" do
