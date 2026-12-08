@@ -64,7 +64,13 @@ module Rdkafka
     # keeps waiting. The log is what makes a count that never drains diagnosable while it waits.
     EXCLUSIVE_WAIT_WARN = 30.0
 
-    private_constant :DEFER_INTERRUPTS, :EXCLUSIVE_WAIT_STEP, :EXCLUSIVE_WAIT_WARN
+    # Whether `#with_native` claims an owner thread whose calls skip the access mutex. The fast path
+    # counts calls in a plain ivar written only by the owner thread, which is only safe under a GVL:
+    # it keeps one Ruby thread executing at a time. Without one, every call takes the full mutex
+    # protocol, where `Thread.handle_interrupt` is also what makes a killed thread's decrement run.
+    SINGLE_OWNER = RUBY_ENGINE == "ruby"
+
+    private_constant :DEFER_INTERRUPTS, :EXCLUSIVE_WAIT_STEP, :EXCLUSIVE_WAIT_WARN, :SINGLE_OWNER
 
     # State shared with the GC finalizer. Carrying the registered acknowledgement commit FFI
     # function next to the native handle guarantees its native trampoline outlives the consumer
@@ -692,7 +698,7 @@ module Rdkafka
     # @param method [Symbol] public method name, used for the ClosedConsumerError
     # @yield [FFI::Pointer] the native share handle
     # @raise [ClosedConsumerError] when the consumer is closed or closing
-    def with_native(method, &block)
+    def with_native(method)
       owner = @owner
       thread = Thread.current
 
@@ -715,14 +721,14 @@ module Rdkafka
             @owner_operations -= 1
           end
         end
-      elsif (owner.nil? || !owner.alive?) && !@access_mutex.owned?
+      elsif SINGLE_OWNER && !owner&.alive? && !@access_mutex.owned?
         # Claim the consumer for the first thread to use it, and again once that thread has died,
         # so a consumer that outlives its thread is not stuck on the slow path. The owner is read
-        # before the lock so that calls from other threads pay nothing extra while it lives. A
-        # caller that holds `@access_mutex` is inside `#close` and is rejected by the slow path.
+        # before the lock so that calls from other threads take no extra lock while it lives. A
+        # caller that holds `@access_mutex` is inside `#close` and is rejected below.
         @access_mutex.synchronize do
           current = @owner
-          next unless current.nil? || !current.alive?
+          next if current&.alive?
 
           # Anything a dead owner left in the counter was skipped by an interrupt, and waiting for
           # it would wait forever
@@ -731,17 +737,10 @@ module Rdkafka
         end
       end
 
-      slow_with_native(method, &block)
-    end
-
-    # Executes a block with the native share handle under the full lock protocol
-    #
-    # Used by every thread other than the owner, and by the owner while {#close} runs.
-    #
-    # @param method [Symbol] public method name, used for the ClosedConsumerError
-    # @yield [FFI::Pointer] the native share handle
-    # @raise [ClosedConsumerError] when the consumer is closed or closing
-    def slow_with_native(method)
+      # The full protocol: calls from every thread other than the owner, from the owner while
+      # `#close` runs, and every call on Rubies without a GVL. It is inline rather than in a method
+      # of its own because an extra method call costs every call from a non-owner thread.
+      #
       # Owning the mutex here means re-entry from a callback fired during #close's teardown
       # (the only internal holder) - the handle is going away, so reject before tracking
       raise Rdkafka::ClosedConsumerError.new(method) if @access_mutex.owned?
@@ -788,16 +787,7 @@ module Rdkafka
       end
     end
 
-    # The fast path counts calls in a plain ivar written only by the owner thread, which is only
-    # safe under a GVL: it keeps one Ruby thread executing at a time. Without one, use the full
-    # mutex protocol, where `Thread.handle_interrupt` is also what makes a killed thread's
-    # decrement run.
-    unless RUBY_ENGINE == "ruby"
-      remove_method(:with_native)
-      alias_method :with_native, :slow_with_native
-    end
-
-    # Finishes the release of `#slow_with_native` when a signal trap handler raised during it
+    # Finishes the release of `#with_native` when a signal trap handler raised during it
     #
     # A trap handler still runs (and can raise) under the mask, so the `ensure` calls this method
     # again until the release is done, then the error propagates.

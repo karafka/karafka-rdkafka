@@ -721,21 +721,15 @@ describe Rdkafka::ShareConsumer do
   end
 
   describe "#with_native single-owner fast path" do
-    # `let` memoization is not thread-safe, so the examples that spawn threads build the consumer
-    # first and use a local
-    def count_slow_calls(consumer)
-      calls = [0]
-
-      consumer.singleton_class.prepend(
-        Module.new do
-          define_method(:slow_with_native) do |method, &block|
-            calls[0] += 1
-            super(method, &block)
-          end
-        end
-      )
-
-      calls
+    # How many calls hold the access mutex protocol and how many the owner's fast path, seen from
+    # inside a call
+    def counts_inside(consumer)
+      consumer.send(:with_native, :subscription) do
+        [
+          consumer.instance_variable_get(:@operations_in_progress),
+          consumer.instance_variable_get(:@owner_operations)
+        ]
+      end
     end
 
     # There is no fast path where there is no GVL to make one plain ivar write safe
@@ -743,12 +737,12 @@ describe Rdkafka::ShareConsumer do
 
     context "when used from one thread" do
       it "takes the full protocol only for the call that claims the consumer" do
-        slow_calls = count_slow_calls(share_consumer)
-
-        501.times { share_consumer.subscription }
-
-        assert_equal([1], slow_calls)
+        assert_equal([1, 0], counts_inside(share_consumer))
         assert_same(Thread.current, share_consumer.instance_variable_get(:@owner))
+
+        500.times { share_consumer.subscription }
+
+        assert_equal([0, 1], counts_inside(share_consumer))
       end
 
       it "takes neither the access mutex nor the interrupt mask" do
@@ -783,11 +777,11 @@ describe Rdkafka::ShareConsumer do
       it "takes the full protocol on that thread and keeps the owner" do
         consumer = share_consumer
         consumer.subscription
-        slow_calls = count_slow_calls(consumer)
 
-        Array.new(4) { Thread.new { 10.times { consumer.events_poll_nb(0) } } }.each(&:join)
+        seen = Array.new(4) { Thread.new { Array.new(10) { counts_inside(consumer) } } }.flat_map(&:value)
 
-        assert_equal([40], slow_calls)
+        assert_equal(40, seen.size)
+        assert(seen.all? { |locked, owner| locked.positive? && owner.zero? })
         assert_same(Thread.current, consumer.instance_variable_get(:@owner))
         assert_equal(0, consumer.instance_variable_get(:@owner_operations))
         assert_equal(0, consumer.instance_variable_get(:@operations_in_progress))
@@ -886,6 +880,32 @@ describe Rdkafka::ShareConsumer do
       end
     end
 
+    context "when the owner calls while close waits for another thread" do
+      it "waits for close and raises instead of using the handle" do
+        consumer = share_consumer
+        consumer.subscription
+        started = Queue.new
+        finish = Queue.new
+        other = Thread.new do
+          consumer.send(:with_native, :subscription) do
+            started << true
+            finish.pop
+          end
+        end
+        started.pop
+        closer = Thread.new { consumer.close }
+        sleep(0.01) until consumer.instance_variable_get(:@closing)
+        releaser = Thread.new do
+          sleep(0.3)
+          finish << true
+        end
+
+        assert_raises(Rdkafka::ClosedConsumerError) { consumer.subscription }
+        refute_nil(closer.join(10))
+        [other, releaser].each(&:join)
+      end
+    end
+
     context "when fibers of the owner thread use the consumer" do
       it "counts every fiber and drains when they finish" do
         share_consumer.subscription
@@ -944,10 +964,13 @@ describe Rdkafka::ShareConsumer do
   end
 
   describe "#with_native off MRI" do
-    it "takes the full protocol for every call" do
+    it "takes the full protocol for every call and claims no owner" do
       skip "MRI has the single-owner fast path" if RUBY_ENGINE == "ruby"
 
-      assert_equal(:slow_with_native, described_class.instance_method(:with_native).original_name)
+      3.times { share_consumer.subscription }
+
+      assert_equal(1, share_consumer.send(:with_native, :subscription) { share_consumer.instance_variable_get(:@operations_in_progress) })
+      assert_nil(share_consumer.instance_variable_get(:@owner))
     end
   end
 
