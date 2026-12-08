@@ -48,7 +48,7 @@ class RawGroupLeader
   def join
     # JoinGroup v0: session timeout 30000 ms, empty member id, one "range" protocol
     response = request(
-      11,
+      MockCluster::API_KEYS.fetch(:join_group),
       str(@group_id) + [30_000].pack("l>") + str("") + str("consumer") +
         [1].pack("l>") + str("range") + bytes([0, 0].pack("s>l>"))
     )
@@ -86,7 +86,7 @@ class RawGroupLeader
       payload += str(member_id) + bytes(member_state)
     end
 
-    request(14, payload).unpack1("s>")
+    request(MockCluster::API_KEYS.fetch(:sync_group), payload).unpack1("s>")
   end
 
   def close
@@ -130,8 +130,6 @@ class AssignedTopicsListener
   end
 end
 
-# Runs a classic protocol rebalance in which the raw leader assigns partition 0 of the given
-# topic to the consumer, and yields the cluster and the consumer after polling for a while
 def with_classic_assignment(topic_name, listener)
   MockCluster.run do |cluster|
     cluster.create_topic(TOPIC, 1)
@@ -176,8 +174,6 @@ def with_classic_assignment(topic_name, listener)
   end
 end
 
-# Subscribes a next-generation protocol (KIP-848) consumer to a regex matching a 513 bytes topic
-# the mock broker has, and yields the consumer and its log after polling for a while
 def with_consumer_protocol_assignment(listener)
   MockCluster.run do |cluster|
     cluster.create_topic(TOO_LONG, 1)
@@ -226,7 +222,6 @@ def assign_raises_invalid_arg?
       consumer.assign(list)
       false
     rescue Rdkafka::RdkafkaError => e
-      # The failed assign leaves the consumer without an assignment
       e.code == :invalid_arg && consumer.assignment.empty?
     ensure
       consumer.close
@@ -255,7 +250,6 @@ end
 
 listener = AssignedTopicsListener.new
 exit(1) unless with_consumer_protocol_assignment(listener) do |consumer, log|
-  # The rebalance callback gets the partitions, but assigning them fails
   consumer.assignment.empty? && listener.topics == [TOO_LONG] &&
     log.include?("has an invalid topic name")
 end
