@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# This integration test verifies that `ShareConsumer#acknowledge_many` acknowledges whole poll
+# This integration test verifies that `ShareConsumer#acknowledge_batch` acknowledges whole poll
 # batches with each acknowledge type:
 # - accepted records are not redelivered
 # - released records are redelivered with an incremented delivery count
@@ -20,8 +20,8 @@ require_relative "support/share_group"
 require_relative "support/wait_for_topic"
 
 BOOTSTRAP = "127.0.0.1:9092"
-TOPIC = "share-ack-many-#{SecureRandom.hex(6)}"
-GROUP = "share-ack-many-group-#{SecureRandom.hex(4)}"
+TOPIC = "share-ack-batch-#{SecureRandom.hex(6)}"
+GROUP = "share-ack-batch-group-#{SecureRandom.hex(4)}"
 MESSAGES = 12
 
 admin = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).admin
@@ -66,7 +66,7 @@ failure_checked = false
     first, *rest = batch
 
     begin
-      consumer.acknowledge_many([first, never_delivered, *rest], kind(first.payload))
+      consumer.acknowledge_batch([first, never_delivered, *rest], kind(first.payload))
       exit(1)
     rescue Rdkafka::RdkafkaError => e
       exit(1) unless e.rdkafka_response == Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE
@@ -84,7 +84,7 @@ failure_checked = false
   end
 
   batch.group_by { |message| kind(message.payload) }.each do |type, messages|
-    consumer.acknowledge_many(messages, type)
+    consumer.acknowledge_batch(messages, type)
   end
 
   break if first_delivery.size >= MESSAGES
@@ -105,7 +105,7 @@ redelivered = {}
 40.times do
   batch = consumer.poll(1_000)
   batch.each { |message| redelivered[message.payload] = message }
-  consumer.acknowledge_many(batch)
+  consumer.acknowledge_batch(batch)
   break if (released - redelivered.keys).empty?
 end
 

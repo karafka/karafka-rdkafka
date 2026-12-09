@@ -376,7 +376,7 @@ module Rdkafka
       nil
     end
 
-    # Acknowledges many messages delivered by {#poll} with one acknowledge type, as one call
+    # Acknowledges a batch of messages delivered by {#poll} with one acknowledge type, as one call
     # instead of one {#acknowledge} per message.
     #
     # The messages are acknowledged in the given order. It stops at the first message that cannot
@@ -394,7 +394,7 @@ module Rdkafka
     #   acknowledged
     # @raise [RdkafkaError] For the first message that cannot be acknowledged, with the same
     #   error {#acknowledge} raises for it
-    def acknowledge_many(messages, type = :accept)
+    def acknowledge_batch(messages, type = :accept)
       ack_type = ACKNOWLEDGE_TYPES.fetch(type) do
         raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"
       end

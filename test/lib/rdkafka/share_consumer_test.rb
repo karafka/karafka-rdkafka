@@ -199,7 +199,7 @@ describe Rdkafka::ShareConsumer do
     end
   end
 
-  describe "#acknowledge_many" do
+  describe "#acknowledge_batch" do
     subject do
       [
         stub("first record", topic: "topic", partition: 0, offset: 0),
@@ -209,20 +209,20 @@ describe Rdkafka::ShareConsumer do
 
     it "raises ArgumentError for an unknown acknowledge type" do
       error = assert_raises(ArgumentError) do
-        share_consumer.acknowledge_many(subject, :nack)
+        share_consumer.acknowledge_batch(subject, :nack)
       end
       assert_match(/Unknown acknowledge type/, error.message)
     end
 
     it "raises RdkafkaError naming the first record that was never delivered" do
       error = assert_raises(Rdkafka::RdkafkaError) do
-        share_consumer.acknowledge_many(subject)
+        share_consumer.acknowledge_batch(subject)
       end
       assert_match(%r{Error acknowledging topic/0@0}, error.message)
     end
 
     it "returns nil for no records" do
-      assert_nil(share_consumer.acknowledge_many([]))
+      assert_nil(share_consumer.acknowledge_batch([]))
     end
 
     %i[topic partition offset].each do |missing|
@@ -230,7 +230,7 @@ describe Rdkafka::ShareConsumer do
         entry = stub("entry", **{ topic: "topic", partition: 0, offset: 1 }.except(missing))
 
         error = assert_raises(ArgumentError) do
-          share_consumer.acknowledge_many([subject[0], entry])
+          share_consumer.acknowledge_batch([subject[0], entry])
         end
         assert_match(/Entry 1 is not a message to acknowledge/, error.message)
       end
@@ -243,7 +243,7 @@ describe Rdkafka::ShareConsumer do
       )
 
       error = assert_raises(ArgumentError) do
-        share_consumer.acknowledge_many([subject[0], build_error, subject[1]])
+        share_consumer.acknowledge_batch([subject[0], build_error, subject[1]])
       end
       assert_match(/Entry 1 is not a message to acknowledge \(Rdkafka::RdkafkaError\)/, error.message)
     end
@@ -251,7 +251,7 @@ describe Rdkafka::ShareConsumer do
     it "raises ClosedConsumerError when the share consumer is closed" do
       share_consumer.close
 
-      assert_raises(Rdkafka::ClosedConsumerError) { share_consumer.acknowledge_many(subject) }
+      assert_raises(Rdkafka::ClosedConsumerError) { share_consumer.acknowledge_batch(subject) }
     end
   end
 
@@ -440,7 +440,7 @@ describe Rdkafka::ShareConsumer do
       assert_kind_of(Time, messages.first.timestamp)
     end
 
-    context "when acknowledging a poll batch with #acknowledge_many" do
+    context "when acknowledging a poll batch with #acknowledge_batch" do
       let(:topic) { TestTopics.create(partitions: 1) }
       let(:share_consumer) do
         rdkafka_share_consumer_config(
@@ -468,7 +468,7 @@ describe Rdkafka::ShareConsumer do
         batch = first_batch
 
         assert_operator(batch.size, :>=, 3)
-        assert_nil(share_consumer.acknowledge_many(batch.reverse))
+        assert_nil(share_consumer.acknowledge_batch(batch.reverse))
 
         results = share_consumer.commit_sync
 
@@ -487,7 +487,7 @@ describe Rdkafka::ShareConsumer do
         never_delivered = stub("never delivered", topic: topic, partition: 0, offset: 1_000)
 
         error = assert_raises(Rdkafka::RdkafkaError) do
-          share_consumer.acknowledge_many([batch[0], never_delivered, batch[1]])
+          share_consumer.acknowledge_batch([batch[0], never_delivered, batch[1]])
         end
         assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE, error.rdkafka_response)
         assert_match(%r{Error acknowledging #{topic}/0@1000}, error.message)
@@ -495,7 +495,7 @@ describe Rdkafka::ShareConsumer do
         unacknowledged = assert_raises(Rdkafka::RdkafkaError) { share_consumer.poll(500) }
         assert_match(/#{batch.size - 1} records from previous poll have not been acknowledged/, unacknowledged.message)
 
-        share_consumer.acknowledge_many(batch.drop(1), :release)
+        share_consumer.acknowledge_batch(batch.drop(1), :release)
 
         assert_kind_of(Array, share_consumer.poll(500))
       end
@@ -511,13 +511,13 @@ describe Rdkafka::ShareConsumer do
         )
 
         assert_raises(ArgumentError) do
-          share_consumer.acknowledge_many([batch[0], build_error, *batch.drop(1)])
+          share_consumer.acknowledge_batch([batch[0], build_error, *batch.drop(1)])
         end
 
         unacknowledged = assert_raises(Rdkafka::RdkafkaError) { share_consumer.poll(500) }
         assert_match(/#{batch.size} records from previous poll have not been acknowledged/, unacknowledged.message)
 
-        share_consumer.acknowledge_many(batch, :release)
+        share_consumer.acknowledge_batch(batch, :release)
 
         assert_kind_of(Array, share_consumer.poll(500))
       end
