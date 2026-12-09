@@ -24,6 +24,7 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
 require_relative "support/wait_for_topic"
 
 BOOTSTRAP = "localhost:9092"
@@ -91,7 +92,7 @@ begin
   deadline = now + TIMEOUT
   message = consumer.poll(100) while message.nil? && now < deadline
 
-  exit(1) if message.nil?
+  assert(message, "consumed the produced message within #{TIMEOUT}s")
 
   # Assignment also converts a list, so count only from the commits on
   FromNativeTplCounter.count = 0
@@ -111,18 +112,27 @@ begin
   deadline = now + TIMEOUT
   consumer.poll(100) while listener.results.empty? && now < deadline
 
-  exit(1) if listener.results.empty?
+  assert(!listener.results.empty?, "offset commit listener reported the failed commit within #{TIMEOUT}s")
 
   error, list = listener.results.pop
   partition_errors = list.to_h.fetch(MISSING_TOPIC, []).map { |partition| Rdkafka::RdkafkaError.new(partition.err).code }
 
-  exit(1) unless error.code == :unknown_topic_or_part && partition_errors == [:unknown_topic_or_part]
+  assert_equal(:unknown_topic_or_part, error.code, "failed commit reported error code")
+  assert_equal(
+    [:unknown_topic_or_part],
+    partition_errors,
+    "failed commit reported partition errors (list: #{list.to_h})"
+  )
 
   # Results are served in order, so the other commits were served before the failed one
-  exit(1) unless listener.results.empty?
+  assert(
+    listener.results.empty?,
+    "only the failed commit reported (also: " \
+    "#{Array.new(listener.results.size) { listener.results.pop.first.code }})"
+  )
 
   # The list built for the reported failure is the only conversion
-  exit(1) unless FromNativeTplCounter.count == 1
+  assert_equal(1, FromNativeTplCounter.count, "native commit offsets converted to Ruby")
 ensure
   consumer.close
   producer.close

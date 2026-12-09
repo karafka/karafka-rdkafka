@@ -14,6 +14,7 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
 require_relative "support/list_consumer_group_offsets_settled"
 
 $stdout.sync = true
@@ -68,7 +69,7 @@ begin
 
   deadline = Time.now + 30
   consumer.poll(100) while consumer.assignment.empty? && Time.now < deadline
-  exit(1) if consumer.assignment.empty?
+  assert(!consumer.assignment.empty?, "consumer got no assignment of #{topic_name} within 30s")
 
   tpl = Rdkafka::Consumer::TopicPartitionList.new
   tpl.add_topic_and_partitions_with_offsets(topic_name, COMMITTED)
@@ -87,16 +88,20 @@ begin
 
   lag = committed.to_h { |partition, offset| [partition, end_offsets.fetch(partition) - offset] }
 
-  exit(1) unless report.group_name == group_name
-  exit(1) unless committed == COMMITTED
-  exit(1) unless lag == COMMITTED.transform_values { |offset| MESSAGES_PER_PARTITION - offset }
+  assert_equal(group_name, report.group_name, "listed group name")
+  assert_equal(COMMITTED, committed, "listed committed offsets per partition")
+  assert_equal(
+    COMMITTED.transform_values { |offset| MESSAGES_PER_PARTITION - offset },
+    lag,
+    "lag per partition (end offsets: #{end_offsets.inspect})"
+  )
 
   # Give a rebalance, if any was triggered, the time to reach the member
   deadline = Time.now + 5
   consumer.poll(100) while Time.now < deadline
 
-  exit(1) unless counter.count == assignments_before
-  exit(1) if consumer.assignment.empty?
+  assert_equal(assignments_before, counter.count, "assignments of the live member (listing must not rebalance)")
+  assert(!consumer.assignment.empty?, "live member lost its assignment after the listing")
 ensure
   consumer.close
   producer.close
