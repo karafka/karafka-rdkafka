@@ -24,8 +24,6 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/wait_for_topic"
 
-$stdout.sync = true
-
 BOOTSTRAP = "localhost:9092"
 TOPIC = "it-offset-commit-listener-#{SecureRandom.uuid}"
 MISSING_TOPIC = "it-offset-commit-listener-missing-#{SecureRandom.uuid}"

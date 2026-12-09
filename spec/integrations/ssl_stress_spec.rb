@@ -33,8 +33,6 @@ require "socket"
 require "openssl"
 require_relative "support/fake_ssl_server"
 
-$stdout.sync = true
-
 STARTING_PORT = 19093
 NUM_PORTS = 150
 BATCHES = 100
@@ -104,7 +102,6 @@ begin
   while Time.now - start_time < duration
     css = Array.new(BATCHES) { Rdkafka::Config.new(CONFIG) }
     csss = css.map(&:consumer)
-    # This print is needed. No idea why but it increases the chances of segfault
 
     sleep(1)
     csss.each(&:close)

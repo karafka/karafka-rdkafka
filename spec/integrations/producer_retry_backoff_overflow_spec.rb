@@ -24,8 +24,6 @@
 require_relative "support/mock_cluster"
 require "securerandom"
 
-$stdout.sync = true
-
 TOPIC = "it-producer-retry-backoff-overflow-#{SecureRandom.hex(6)}"
 FAILED_ATTEMPTS = 40
 RETRY_BACKOFF_MS = 10
@@ -54,7 +52,7 @@ MockCluster.run do |cluster|
     .produce(topic: TOPIC, payload: "payload", partition: 0)
     .wait(max_wait_timeout_ms: 60_000)
 
-  failures << "expected no delivery error, got #{report.error}" if report.error
+  failures << report.error if report.error
 
   timestamps = cluster.request_timestamps(:produce)
 
@@ -62,25 +60,19 @@ MockCluster.run do |cluster|
     timestamps.each_cons(2).with_index(1) do |(previous, current), retry_number|
       next if retry_number < FIRST_CAPPED_RETRY
 
-      waited_ms = (current - previous) / 1_000.0
+      next if (current - previous) / 1_000.0 >= RETRY_BACKOFF_MAX_MS
 
-      next if waited_ms >= RETRY_BACKOFF_MAX_MS
-
-      failures << format("retry %d came %.1f ms after the previous attempt", retry_number, waited_ms)
+      failures << retry_number
     end
   else
-    failures << "expected #{FAILED_ATTEMPTS + 1} Produce requests, got #{timestamps.size}"
+    failures << timestamps.size
   end
 rescue => e
-  failures << "#{e.class}: #{e.message}"
+  failures << e
 ensure
   producer&.close
 end
 
-if failures.empty?
-  puts "OK"
-  exit(0)
-end
+exit(1) unless failures.empty?
 
-failures.each { |failure| puts "FAIL: #{failure}" }
-exit(1)
+exit(0)

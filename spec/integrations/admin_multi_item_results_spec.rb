@@ -18,8 +18,6 @@
 require "rdkafka"
 require "securerandom"
 
-$stdout.sync = true
-
 Callbacks = Rdkafka::Callbacks
 Bindings = Rdkafka::Bindings
 
@@ -97,12 +95,7 @@ end
 
 failures = []
 check = lambda do |label, actual, expected|
-  if actual == expected
-    puts "ok: #{label}"
-  else
-    failures << label
-    puts "FAIL: #{label}: expected #{expected.inspect}, got #{actual.inspect}"
-  end
+  failures << label unless actual == expected
 end
 
 topics = Array.new(2) { "it-multi-item-#{SecureRandom.hex(6)}" }

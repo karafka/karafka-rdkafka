@@ -19,8 +19,6 @@ require "securerandom"
 require "json"
 require_relative "support/wait_for_topic"
 
-$stdout.sync = true
-
 BOOTSTRAP = "localhost:9092"
 TOPIC = "stats-integration-toppars-#{SecureRandom.hex(6)}"
 PARTITIONS = 1_000
@@ -86,10 +84,7 @@ admin.close
 # --- Results ---
 unfiltered_stat = unfiltered_stats.reverse.find(&broker_has_topic_toppars)
 
-if unfiltered_stat.nil?
-  puts "FAIL: No unfiltered stat reported brokers.toppars for #{TOPIC}"
-  exit(1)
-end
+exit(1) if unfiltered_stat.nil?
 
 unfiltered_toppars_count = unfiltered_stat["brokers"].sum do |_, broker|
   (broker["toppars"] || {}).count { |_, tp| tp["topic"] == TOPIC }
@@ -97,10 +92,7 @@ end
 
 filtered_stat = filtered_stats.last
 
-if filtered_stat.nil?
-  puts "FAIL: No filtered stats captured"
-  exit(1)
-end
+exit(1) if filtered_stat.nil?
 
 filtered_toppars_leak = filtered_stat["brokers"].any? do |_, broker|
   (broker["toppars"] || {}).any? { |_, tp| tp["topic"] == TOPIC }
@@ -108,27 +100,9 @@ end
 
 unfiltered_size = JSON.generate(unfiltered_stat).bytesize
 filtered_size = JSON.generate(filtered_stat).bytesize
-reduction = ((1.0 - filtered_size.to_f / unfiltered_size) * 100).round(1)
 
-puts
-puts "Producer brokers.toppars filtering (#{PARTITIONS} partitions):"
-puts "  Unfiltered toppars for #{TOPIC}: #{unfiltered_toppars_count}"
-puts "  Filtered toppars for #{TOPIC}:   #{filtered_toppars_leak ? "LEAKED" : 0}"
-puts "  Unfiltered JSON size:            #{unfiltered_size} bytes"
-puts "  Filtered JSON size:              #{filtered_size} bytes"
-puts "  Reduction:                       #{reduction}%"
-puts
+exit(1) if filtered_toppars_leak
+exit(1) if unfiltered_toppars_count < 1
+exit(1) if filtered_size >= unfiltered_size
 
-if filtered_toppars_leak
-  puts "FAIL: Filtered producer stats still contain toppars for #{TOPIC}"
-  exit(1)
-elsif unfiltered_toppars_count < 1
-  puts "FAIL: Unfiltered producer stats reported zero toppars for #{TOPIC}"
-  exit(1)
-elsif filtered_size >= unfiltered_size
-  puts "FAIL: Filtered JSON is not smaller (#{filtered_size} >= #{unfiltered_size})"
-  exit(1)
-else
-  puts "PASS: brokers.toppars filtered and JSON #{reduction}% smaller"
-  exit(0)
-end
+exit(0)

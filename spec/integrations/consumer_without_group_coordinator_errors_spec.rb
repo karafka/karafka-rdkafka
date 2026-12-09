@@ -18,12 +18,8 @@
 require_relative "support/mock_cluster"
 require "securerandom"
 
-$stdout.sync = true
-
 TOPIC = "it-consumer-no-group-coordinator-errors-#{SecureRandom.hex(6)}"
 WAIT_MS = 10_000
-
-failures = []
 
 MockCluster.run do |cluster|
   cluster.create_topic(TOPIC, 1)
@@ -35,20 +31,12 @@ MockCluster.run do |cluster|
 
   begin
     consumer.committed(tpl, WAIT_MS)
-    failures << "expected unknown_group, got success"
+    exit(1)
   rescue Rdkafka::RdkafkaError => e
-    failures << "expected unknown_group, got #{e.code}" unless e.code == :unknown_group
+    exit(1) unless e.code == :unknown_group
   end
-rescue => e
-  failures << "#{e.class}: #{e.message}"
 ensure
   consumer&.close
 end
 
-if failures.empty?
-  puts "OK"
-  exit(0)
-end
-
-failures.each { |failure| puts "FAIL: #{failure}" }
-exit(1)
+exit(0)

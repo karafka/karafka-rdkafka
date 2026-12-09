@@ -17,8 +17,6 @@ require "securerandom"
 require "json"
 require_relative "support/wait_for_topic"
 
-$stdout.sync = true
-
 BOOTSTRAP = "localhost:9092"
 TOPIC = "stats-integration-producer-#{SecureRandom.hex(6)}"
 PARTITIONS = 1_000
@@ -131,24 +129,9 @@ admin.close
 unfiltered_stat = unfiltered_stats.reverse.find do |s|
   (s["topics"][TOPIC] || {}).fetch("partitions", {}).size > 100
 end
-unfiltered_json = JSON.generate(unfiltered_stat)
-filtered_json = JSON.generate(filtered_stats.last)
+unfiltered_size = JSON.generate(unfiltered_stat).bytesize
+filtered_size = JSON.generate(filtered_stats.last).bytesize
 
-unfiltered_size = unfiltered_json.bytesize
-filtered_size = filtered_json.bytesize
-reduction = ((1.0 - filtered_size.to_f / unfiltered_size) * 100).round(1)
+exit(1) unless filtered_size < unfiltered_size / 2
 
-puts
-puts "Producer statistics JSON size (#{PARTITIONS} partitions):"
-puts "  Unfiltered: #{unfiltered_size} bytes"
-puts "  Filtered:   #{filtered_size} bytes"
-puts "  Reduction:  #{reduction}%"
-puts
-
-if filtered_size < unfiltered_size / 2
-  puts "PASS: Filtered stats are #{reduction}% smaller"
-  exit(0)
-else
-  puts "FAIL: Expected at least 50% reduction, got #{reduction}%"
-  exit(1)
-end
+exit(0)

@@ -21,8 +21,6 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/wait_for_topic"
 
-$stdout.sync = true
-
 TOPIC = "partition-count-outage-#{SecureRandom.hex(6)}"
 PARTITIONS = 3
 TTL_MS = 1_000
@@ -43,10 +41,7 @@ online = Rdkafka::Config.new("bootstrap.servers": "localhost:9092").producer
 warm = online.partition_count(TOPIC)
 online.close
 
-if warm != PARTITIONS
-  warn "FAIL: expected #{PARTITIONS} partitions when warming the cache, got #{warm}"
-  exit(1)
-end
+exit(1) if warm != PARTITIONS
 
 offline = Rdkafka::Config.new(
   "bootstrap.servers": "127.0.0.1:9",
@@ -57,19 +52,14 @@ sleep((TTL_MS / 1000.0) + 0.5)
 
 begin
   offline.produce(topic: TOPIC, payload: "payload", partition_key: "key")
-rescue Rdkafka::RdkafkaError => e
-  warn "FAIL: produce with partition_key raised #{e.code} after the cached count expired"
+rescue Rdkafka::RdkafkaError
   exit(1)
 ensure
   served = Rdkafka::Producer.partition_count_cache.to_h[TOPIC]
 end
 
-if served.nil? || served[1] != PARTITIONS
-  warn "FAIL: expected the cache to keep #{PARTITIONS} partitions, got #{served.inspect}"
-  exit(1)
-end
+exit(1) if served.nil? || served[1] != PARTITIONS
 
 offline.close
 
-puts "PASS: partition_key produce accepted during the outage with the last known count"
 exit(0)

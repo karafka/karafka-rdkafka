@@ -21,10 +21,7 @@
 
 require "rdkafka"
 require "securerandom"
-require_relative "support/assert"
 require_relative "support/share_group"
-
-$stdout.sync = true
 
 BOOTSTRAP = "127.0.0.1:9092"
 # Well below the default 30s acquisition lock
@@ -96,7 +93,7 @@ produce(producer, topic, 1, "first")
 member = share_consumer(group, "explicit")
 member.subscribe(topic)
 first = first_batch(member)
-assert(first.size == 1, "expected the first record, got #{first.size}")
+exit(1) unless first.size == 1
 first.each { |message| member.acknowledge(message, :accept) }
 member.commit_sync
 # Nothing is left to fetch, so a long-polling ShareFetch stays in flight
@@ -111,13 +108,8 @@ produce(producer, topic, 20, "payload")
 
 received, elapsed = drain(other, 20, 25)
 counts = received.map(&:delivery_count).tally
-assert(
-  received.size == 20 && counts == { 1 => 20 },
-  "expected 20 records on their first delivery, got #{received.size} (delivery counts #{counts}) " \
-  "in #{elapsed.round(1)}s"
-)
-assert(elapsed < RELEASE_DEADLINE, "records reached the other member only after #{elapsed.round(1)}s")
-puts "in-flight fetch: #{received.size} records on first delivery in #{elapsed.round(1)}s"
+exit(1) unless received.size == 20 && counts == { 1 => 20 }
+exit(1) unless elapsed < RELEASE_DEADLINE
 
 member.close
 other.close
@@ -129,7 +121,7 @@ produce(producer, topic, 5, "unacked")
 member = share_consumer(group, "explicit")
 member.subscribe(topic)
 unacked = first_batch(member)
-assert(!unacked.empty?, "expected records before unsubscribing")
+exit(1) if unacked.empty?
 
 other = share_consumer(group, "explicit")
 other.subscribe(topic)
@@ -137,12 +129,8 @@ join(other)
 
 member.unsubscribe
 received, elapsed = drain(other, unacked.size, 25)
-assert(
-  received.map(&:offset).sort == unacked.map(&:offset).sort,
-  "expected the #{unacked.size} unacknowledged records to be released to the other member, " \
-  "got #{received.map(&:offset).inspect} in #{elapsed.round(1)}s"
-)
-assert(elapsed < RELEASE_DEADLINE, "unacknowledged records were released only after #{elapsed.round(1)}s")
+exit(1) unless received.map(&:offset).sort == unacked.map(&:offset).sort
+exit(1) unless elapsed < RELEASE_DEADLINE
 other.commit_sync
 other.close
 
@@ -152,16 +140,12 @@ member.subscribe(topic)
 produce(producer, topic, 1, "explicit-after")
 begin
   received, = drain(member, 1, 20)
-rescue Rdkafka::RdkafkaError => e
-  assert(false, "poll after subscribing again failed: #{e.message}")
+rescue Rdkafka::RdkafkaError
+  exit(1)
 end
-assert(
-  received.map(&:payload) == ["explicit-after-0"],
-  "expected the new record after subscribing again, got #{received.map(&:payload).inspect}"
-)
+exit(1) unless received.map(&:payload) == ["explicit-after-0"]
 member.commit_sync
 member.close
-puts "explicit mode: #{unacked.size} unacknowledged records released in #{elapsed.round(1)}s"
 
 # Implicit mode: delivered records are accepted on unsubscribe
 topic, group = setup_topic("share-unsub-implicit")
@@ -170,7 +154,7 @@ produce(producer, topic, 5, "implicit")
 member = share_consumer(group, "implicit")
 member.subscribe(topic)
 delivered = first_batch(member)
-assert(!delivered.empty?, "expected records before unsubscribing")
+exit(1) if delivered.empty?
 
 other = share_consumer(group, "implicit")
 other.subscribe(topic)
@@ -179,12 +163,8 @@ join(other)
 member.unsubscribe
 member.close
 received, = drain(other, 1, RELEASE_DEADLINE, explicit: false)
-assert(
-  received.empty?,
-  "accepted records must not be redelivered, got #{received.map(&:payload).inspect}"
-)
+exit(1) unless received.empty?
 other.close
-puts "implicit mode: #{delivered.size} delivered records accepted on unsubscribe"
 
 # Subscribing again after unsubscribing
 topic, group = setup_topic("share-unsub-resubscribe")
@@ -196,23 +176,14 @@ member.acknowledgement_commit_callback = ->(_offsets, error) { callback_errors <
   member.subscribe(topic)
   produce(producer, topic, 5, "round-#{round}")
 
-  received, elapsed = drain(member, 5, 30)
-  assert(
-    received.map(&:payload).sort == 5.times.map { |i| "round-#{round}-#{i}" },
-    "round #{round}: expected 5 records, got #{received.map(&:payload).inspect} in #{elapsed.round(1)}s"
-  )
-  assert(
-    received.map(&:delivery_count).all?(1),
-    "round #{round}: expected first deliveries, got #{received.map(&:delivery_count).inspect}"
-  )
+  received, = drain(member, 5, 30)
+  exit(1) unless received.map(&:payload).sort == 5.times.map { |i| "round-#{round}-#{i}" }
+  exit(1) unless received.map(&:delivery_count).all?(1)
 
   results = member.commit_sync
-  results&.to_h&.each do |result_topic, partitions|
+  results&.to_h&.each_value do |partitions|
     partitions.each do |partition|
-      assert(
-        partition.err == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR,
-        "round #{round}: commit_sync reported error #{partition.err} for #{result_topic}/#{partition.partition}"
-      )
+      exit(1) unless partition.err == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
     end
   end
 
@@ -220,10 +191,7 @@ member.acknowledgement_commit_callback = ->(_offsets, error) { callback_errors <
 end
 
 5.times { member.events_poll(200) }
-assert(callback_errors.empty?, "acknowledgement commit callback reported errors: #{callback_errors.inspect}")
+exit(1) unless callback_errors.empty?
 member.close
-puts "subscribe after unsubscribe: 3 rounds fetched and acknowledged"
 
 producer.close
-
-puts "share consumer unsubscribe release OK"

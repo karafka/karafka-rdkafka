@@ -25,16 +25,9 @@ require "securerandom"
 require_relative "support/native_call_counter"
 require_relative "support/wait_for_topic"
 
-$stdout.sync = true
-
 NativeCallCounter.watch(:rd_kafka_topic_name)
 
 MESSAGES_PER_TOPIC = 50
-
-def fail!(message)
-  warn "FAIL: #{message}"
-  exit(1)
-end
 
 config = Rdkafka::Config.new("bootstrap.servers": "localhost:9092")
 admin = config.admin
@@ -56,7 +49,7 @@ begin
   handles.each do |topic, handle|
     report = handle.wait(max_wait_timeout_ms: 15_000)
 
-    fail!("wait reported #{report.topic_name.inspect}, expected #{topic}") unless report.topic_name == topic
+    exit(1) unless report.topic_name == topic
   end
 
   producer.flush
@@ -64,9 +57,7 @@ begin
   reported = Array.new(callback_reports.size) { callback_reports.pop.topic_name }.tally
   expected = topics.to_h { |topic| [topic, MESSAGES_PER_TOPIC] }
 
-  puts "Delivered: #{reported}"
-
-  fail!("delivery callback reported #{reported}, expected #{expected}") unless reported == expected
+  exit(1) unless reported == expected
 ensure
   topics.each do |topic|
     admin.delete_topic(topic).wait(max_wait_timeout_ms: 15_000)
@@ -86,20 +77,15 @@ begin
   report = unreachable.produce(topic: topics.first, payload: "payload")
     .wait(max_wait_timeout_ms: 15_000, raise_response_error: false)
 
-  fail!("expected a delivery error") unless report.error.is_a?(Rdkafka::RdkafkaError)
+  exit(1) unless report.error.is_a?(Rdkafka::RdkafkaError)
 
   callback_report = failed_reports.pop(timeout: 15)
 
-  puts "Undeliverable: error=#{report.error.code.inspect} topic=#{callback_report&.topic_name}"
-
-  fail!("failed delivery reported #{callback_report&.topic_name.inspect}") unless callback_report&.topic_name == topics.first
+  exit(1) unless callback_report&.topic_name == topics.first
 ensure
   unreachable.close
 end
 
-calls = NativeCallCounter.count(:rd_kafka_topic_name)
+exit(1) unless NativeCallCounter.count(:rd_kafka_topic_name).zero?
 
-fail!("rd_kafka_topic_name was called #{calls} times") unless calls.zero?
-
-puts "PASS: delivery reports carried their topics without reading them back from librdkafka"
 exit(0)

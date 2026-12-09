@@ -13,10 +13,7 @@
 
 require "rdkafka"
 require "securerandom"
-require_relative "support/assert"
 require_relative "support/share_group"
-
-$stdout.sync = true
 
 BOOTSTRAP = "127.0.0.1:9092"
 SUFFIX = SecureRandom.hex(6)
@@ -50,10 +47,7 @@ consumer = Rdkafka::Config.new(
 consumer.subscribe(TOPIC_A, TOPIC_B)
 
 subscribed = consumer.subscription.to_h.keys
-assert(
-  subscribed.sort == [TOPIC_A, TOPIC_B].sort,
-  "expected subscription to both topics, got #{subscribed.inspect}"
-)
+exit(1) unless subscribed.sort == [TOPIC_A, TOPIC_B].sort
 
 total = PER_TOPIC * 2
 
@@ -62,20 +56,14 @@ total = PER_TOPIC * 2
 # distinct payloads seen rather than a gross received count that a redelivery could inflate before
 # every record has actually arrived.
 first_delivery = {}
-redeliveries = 0
-
 40.times do
   batch = consumer.poll(1_000)
 
   batch.each do |message|
-    assert(message.is_a?(Rdkafka::ShareConsumer::Message), "expected ShareConsumer::Message, got #{message.class}")
-    assert(!message.error?, "unexpected record-level error: #{message.error}")
+    exit(1) unless message.is_a?(Rdkafka::ShareConsumer::Message)
+    exit(1) if message.error?
 
-    if first_delivery.key?(message.payload)
-      redeliveries += 1
-    else
-      first_delivery[message.payload] = message
-    end
+    first_delivery[message.payload] ||= message
   end
 
   break if first_delivery.size >= total
@@ -89,12 +77,5 @@ by_topic = first_delivery.values.group_by(&:topic)
   payloads = (by_topic[topic] || []).map(&:payload).sort
   expected = PER_TOPIC.times.map { |i| "#{topic}-payload-#{i}" }.sort
 
-  assert(
-    payloads == expected,
-    "expected all #{PER_TOPIC} distinct records from #{topic}, got #{payloads.inspect}"
-  )
+  exit(1) unless payloads == expected
 end
-
-note = redeliveries.positive? ? " (#{redeliveries} redelivery/-ies observed under at-least-once share semantics)" : ""
-puts "share consumer multi topic OK " \
-  "(topic a: #{by_topic[TOPIC_A]&.size || 0} records, topic b: #{by_topic[TOPIC_B]&.size || 0} records)#{note}"

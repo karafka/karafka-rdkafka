@@ -11,8 +11,6 @@ require "rdkafka"
 require "logger"
 require "stringio"
 
-$stdout.sync = true
-
 # Expected features that should be present in our compiled librdkafka
 EXPECTED_BUILTIN_FEATURES = %w[
   gzip
@@ -58,19 +56,13 @@ log_content = captured_output.string
 # Find the initialization line that contains builtin.features
 feature_line = log_content.lines.find { |line| line.include?("builtin.features") }
 
-unless feature_line
-
-  exit(1)
-end
+exit(1) unless feature_line
 
 # Extract the features list from the line
 # Format: "... (builtin.features gzip,snappy,ssl,..., ...)"
 match = feature_line.match(/builtin\.features\s+([^,]+(?:,[^,\s]+)*)/i)
 
-unless match
-
-  exit(1)
-end
+exit(1) unless match
 
 features_string = match[1]
 actual_features = features_string.split(",").map(&:strip)
@@ -79,7 +71,4 @@ actual_features = features_string.split(",").map(&:strip)
 expected = (ENV["RDKAFKA_PRECOMPILED"] == "true") ? PRECOMPILED_FEATURES : EXPECTED_BUILTIN_FEATURES
 missing_features = expected - actual_features
 
-if missing_features.any?
-
-  exit(1)
-end
+exit(1) if missing_features.any?

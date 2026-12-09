@@ -17,8 +17,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 POLL_TIMEOUT_MS = 2_000
 CLOSE_TIMEOUT = 15
 
@@ -34,13 +32,8 @@ poller.kill
 poller.join
 
 closer = Thread.new { consumer.close }
-closed = !closer.join(CLOSE_TIMEOUT).nil?
 
-unless closed
-  warn "FAIL: close did not return after a thread was killed inside poll"
-  # A normal exit runs the consumer finalizer, which waits for the stuck close
-  exit!(1)
-end
+# A normal exit runs the consumer finalizer, which waits for the stuck close
+exit!(1) if closer.join(CLOSE_TIMEOUT).nil?
 
-puts "PASS: close returned after a thread was killed inside poll"
 exit(0)

@@ -20,8 +20,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 TTL_MS = 200
 HIGHER = 12
 LOWER = 4
@@ -35,26 +33,16 @@ cache.get(topic) { HIGHER }
 # While the entry is fresh, a lower read must NOT displace the higher count (the block is not even
 # invoked within the TTL window).
 fresh = cache.get(topic) { LOWER }
-if fresh != HIGHER
-  warn "FAIL: a fresh cache entry returned #{fresh}, expected the cached #{HIGHER}"
-  exit(1)
-end
+exit(1) if fresh != HIGHER
 
 # Let the entry expire, then an authoritative refresh returns the lower (recreated) count.
 sleep((TTL_MS / 1000.0) + 0.1)
 refreshed = cache.get(topic) { LOWER }
 
-if refreshed != LOWER
-  warn "FAIL: after TTL expiry the cache returned #{refreshed}, expected the recreated #{LOWER}"
-  exit(1)
-end
+exit(1) if refreshed != LOWER
 
 # The adopted lower count must now stick (and be served without another fetch).
 sticky = cache.get(topic) { raise "should not refetch within TTL" }
-if sticky != LOWER
-  warn "FAIL: the adopted lower count did not stick (got #{sticky})"
-  exit(1)
-end
+exit(1) if sticky != LOWER
 
-puts "PASS: cache ignored the lower count while fresh and adopted it after TTL expiry"
 exit(0)

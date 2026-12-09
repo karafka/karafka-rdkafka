@@ -15,10 +15,7 @@
 
 require "rdkafka"
 require "securerandom"
-require "json"
 require_relative "support/wait_for_topic"
-
-$stdout.sync = true
 
 BOOTSTRAP = "localhost:9092"
 TOPIC = "stats-integration-cg-unfiltered-#{SecureRandom.hex(6)}"
@@ -80,41 +77,10 @@ all_stats.each do |s|
   count = topic_data.keys.count { |k| k != "-1" }
   next if count == 0
 
-  latest_by_name[s["name"]] = {
-    partitions: count,
-    json_size: JSON.generate(s).bytesize
-  }
+  latest_by_name[s["name"]] = count
 end
 
-puts
-puts "#{CONSUMER_COUNT} consumers, #{PARTITIONS} partitions, filter disabled:"
+exit(1) if latest_by_name.size < CONSUMER_COUNT
+exit(1) unless latest_by_name.values.all? { |partitions| partitions >= PARTITIONS }
 
-all_ok = true
-
-latest_by_name.each do |name, data|
-  puts "  #{name}: #{data[:partitions]} partitions, #{data[:json_size]} bytes"
-
-  next if data[:partitions] >= PARTITIONS
-
-  puts "  FAIL: Expected #{PARTITIONS} partitions, got #{data[:partitions]}"
-  all_ok = false
-end
-
-unless latest_by_name.empty?
-  total_json_size = latest_by_name.values.sum { |d| d[:json_size] }
-  avg_json_size = total_json_size / latest_by_name.size
-  puts "  Avg JSON size per consumer: #{avg_json_size} bytes"
-end
-
-puts
-
-if latest_by_name.size < CONSUMER_COUNT
-  puts "FAIL: Only #{latest_by_name.size}/#{CONSUMER_COUNT} consumers reported partition data"
-  exit(1)
-elsif all_ok
-  puts "PASS: All #{CONSUMER_COUNT} consumers report all #{PARTITIONS} partitions"
-  exit(0)
-else
-  puts "FAIL: Some consumers did not report all partitions"
-  exit(1)
-end
+exit(0)

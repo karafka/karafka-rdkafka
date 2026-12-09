@@ -27,8 +27,6 @@ require "securerandom"
 require_relative "support/native_call_counter"
 require_relative "support/memory"
 
-$stdout.sync = true
-
 if defined?(JRUBY_VERSION)
   NativeCallCounter.watch(:rd_kafka_clusterid) { |ptr| !ptr.null? }
   NativeCallCounter.watch(:rd_kafka_mem_free)
@@ -55,7 +53,6 @@ cluster_id = nil
 end
 
 if cluster_id.nil? || cluster_id.empty?
-  warn "FAIL: could not fetch the cluster id from the broker"
   consumer.close
   exit(1)
 end
@@ -72,33 +69,17 @@ ITERATIONS.times { consumer.cluster_id(5_000) }
 
 settle_heap
 after = measurable ? rss_kb : 0
-allocated = NativeCallCounter.count(:rd_kafka_clusterid)
-released = NativeCallCounter.count(:rd_kafka_mem_free)
 balanced = NativeCallCounter.balanced?(:rd_kafka_clusterid, :rd_kafka_mem_free)
 consumer.close
 
 if defined?(JRUBY_VERSION)
-  puts "Native strings after #{ITERATIONS} cluster_id calls: #{allocated} allocated, #{released} freed"
-
-  unless balanced
-    warn "FAIL: #{allocated} cluster id strings allocated but #{released} freed - cluster_id still leaks"
-    exit(1)
-  end
+  exit(1) unless balanced
 elsif measurable
-  delta = after - before
-  puts "RSS delta after #{ITERATIONS} cluster_id calls: #{delta} KB"
-
   # When fixed this is a few dozen KB. Leaking the ~30-byte string on every call would be ~11.4 MB
   # at 400k iterations. Leak-free RSS noise on a loaded runner stays around ~2 MB (~10 bytes/call,
   # bounded by the live heap, not the call count), so the ceiling sits at 5 MB - well above the
   # observed noise floor (2.5x headroom) and less than half the ~11.4 MB a genuine leak produces.
-  if delta > 5_000
-    warn "FAIL: RSS grew #{delta} KB over #{ITERATIONS} calls - cluster_id still leaks"
-    exit(1)
-  end
-else
-  puts "RSS not measurable on this platform; exercised #{ITERATIONS} cluster_id calls without crashing"
+  exit(1) if after - before > 5_000
 end
 
-puts "PASS: cluster_id did not leak (cluster_id=#{cluster_id.inspect})"
 exit(0)

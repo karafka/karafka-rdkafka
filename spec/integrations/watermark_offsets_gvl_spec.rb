@@ -22,8 +22,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 TIMEOUT_MS = 2_000
 
 consumer = Rdkafka::Config.new(
@@ -43,27 +41,18 @@ end
 sleep(0.2)
 before = counter
 
-started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 begin
   consumer.query_watermark_offsets("watermark-gvl-probe", 0, TIMEOUT_MS)
 rescue Rdkafka::RdkafkaError
   nil
 end
-elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
 stop = true
 worker.join
 consumer.close
 
-advanced = counter - before
-puts "Blocked for #{elapsed.round(2)}s; background thread advanced #{advanced} iterations"
-
 # With the GVL released the worker runs millions of iterations during the wait; while the GVL is
 # held it advances ~0. A 1,000,000 floor separates the two with an enormous margin.
-if advanced < 1_000_000
-  warn "FAIL: background thread advanced only #{advanced} - query_watermark_offsets held the GVL"
-  exit(1)
-end
+exit(1) if counter - before < 1_000_000
 
-puts "PASS: query_watermark_offsets released the GVL during its broker round-trip"
 exit(0)

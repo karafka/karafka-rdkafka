@@ -18,8 +18,6 @@
 require_relative "support/mock_cluster"
 require "securerandom"
 
-$stdout.sync = true
-
 COORDINATOR_ERRORS = %i[not_coordinator coordinator_not_available].freeze
 
 group_name = "it-list-cg-offsets-coordinator-#{SecureRandom.hex(6)}"

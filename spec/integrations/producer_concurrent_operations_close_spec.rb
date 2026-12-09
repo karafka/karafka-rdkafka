@@ -21,8 +21,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 THREADS = 16
 RUN_FOR = 3
 CLOSE_TIMEOUT = 10
@@ -34,15 +32,12 @@ producer = Rdkafka::Config.new(
 
 barrier = Queue.new
 stop = false
-calls = Array.new(THREADS, 0)
-
-workers = Array.new(THREADS) do |i|
+workers = Array.new(THREADS) do
   Thread.new do
     barrier.pop
 
     until stop
       producer.queue_size
-      calls[i] += 1
     end
   end
 end
@@ -55,13 +50,7 @@ workers.each(&:join)
 closer = Thread.new { producer.close }
 closed = !closer.join(CLOSE_TIMEOUT).nil?
 
-puts "Calls: #{calls.sum}, closed: #{closed}"
+# A normal exit runs the producer finalizer, which waits for the stuck close
+exit!(1) unless closed
 
-unless closed
-  warn "FAIL: close did not return, the operations in progress count drifted"
-  # A normal exit runs the producer finalizer, which waits for the stuck close
-  exit!(1)
-end
-
-puts "PASS: close returned, the operations in progress count stayed exact"
 exit(0)

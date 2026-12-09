@@ -23,8 +23,6 @@ require "rdkafka"
 require_relative "support/native_call_counter"
 require_relative "support/memory"
 
-$stdout.sync = true
-
 if defined?(JRUBY_VERSION)
   NativeCallCounter.watch(:rd_kafka_topic_partition_list_new)
   NativeCallCounter.watch(:rd_kafka_topic_partition_list_destroy)
@@ -55,29 +53,13 @@ settle_heap
 after = measurable ? rss_kb : 0
 
 if defined?(JRUBY_VERSION)
-  allocated = NativeCallCounter.count(:rd_kafka_topic_partition_list_new)
-  released = NativeCallCounter.count(:rd_kafka_topic_partition_list_destroy)
-  puts "Native lists after #{ITERATIONS} failed to_native_tpl builds: #{allocated} allocated, #{released} destroyed"
-
-  unless NativeCallCounter.balanced?(:rd_kafka_topic_partition_list_new, :rd_kafka_topic_partition_list_destroy)
-    warn "FAIL: #{allocated} native lists allocated but #{released} destroyed - the native list still leaks"
-    exit(1)
-  end
+  exit(1) unless NativeCallCounter.balanced?(:rd_kafka_topic_partition_list_new, :rd_kafka_topic_partition_list_destroy)
 elsif measurable
-  delta = after - before
-  puts "RSS delta after #{ITERATIONS} failed to_native_tpl builds: #{delta} KB"
-
   # When fixed this is essentially zero. Leaking the native list is ~30 MB at this iteration count.
   # RSS is noisy (allocator arenas, heap fragmentation) and can drift a few MB even without a leak,
   # so we use a 15 MB ceiling: comfortably above the observed noise floor yet well under the ~30 MB
   # a real leak produces.
-  if delta > 15_000
-    warn "FAIL: RSS grew #{delta} KB over #{ITERATIONS} failed builds - the native list still leaks"
-    exit(1)
-  end
-else
-  puts "RSS not measurable on this platform; exercised #{ITERATIONS} failed builds without crashing"
+  exit(1) if after - before > 15_000
 end
 
-puts "PASS: a failed to_native_tpl build did not leak the native topic-partition list"
 exit(0)

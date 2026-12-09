@@ -22,15 +22,11 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 ITERATIONS = 1_000
 ERROR_SIZE = 16
 LARGE_ERROR_SIZE = 2**32 + 1
 CONF_ERROR = 'No such configuration property: "not.a.property"'
 NEW_ERROR = "`acks` must be set to `all` when `enable.idempotence` is true"
-
-failures = []
 
 calls = {
   "rd_kafka_conf_set" => lambda do |error_buffer, size|
@@ -86,51 +82,39 @@ public_api = {
   ]
 }
 
-public_api.each do |name, (error_class, message, call)|
+public_api.each_value do |error_class, message, call|
   call.call
-  failures << "#{name}: no error"
+  exit(1)
 rescue error_class => e
-  failures << "#{name}: #{e.message.inspect}" unless e.message == message
+  exit(1) unless e.message == message
 end
 
 producer = Rdkafka::Config.new("bootstrap.servers": "127.0.0.1:9").producer
 
 begin
   producer.produce(topic: "errstr-size", payload: "1", topic_config: { "not.a.property": "1" })
-  failures << "Producer#produce with an invalid topic option: no error"
+  exit(1)
 rescue Rdkafka::Config::ConfigError => e
-  failures << "Producer#produce with an invalid topic option: #{e.message.inspect}" unless e.message == CONF_ERROR
+  exit(1) unless e.message == CONF_ERROR
 ensure
   producer.close
 end
 
 calls.each do |name, call|
-  ITERATIONS.times do |i|
+  ITERATIONS.times do
     error = call.call(FFI::MemoryPointer.from_string(" " * 256), ERROR_SIZE)
 
     # librdkafka writes at most ERROR_SIZE - 1 characters and a NUL
-    next if error == expected[name][0, ERROR_SIZE - 1]
-
-    failures << "#{name} size #{ERROR_SIZE}, iteration #{i}: #{error.inspect}"
+    exit(1) unless error == expected[name][0, ERROR_SIZE - 1]
   end
 
-  ITERATIONS.times do |i|
+  ITERATIONS.times do
     error = call.call(FFI::MemoryPointer.from_string(" " * 256), LARGE_ERROR_SIZE)
 
-    next if error == expected[name]
-
-    failures << "#{name} size #{LARGE_ERROR_SIZE}, iteration #{i}: #{error.inspect}"
-  rescue RangeError => e
-    failures << "#{name} size #{LARGE_ERROR_SIZE}, iteration #{i}: #{e.class}: #{e.message}"
+    exit(1) unless error == expected[name]
+  rescue RangeError
+    exit(1)
   end
 end
 
-total = public_api.size + 1 + calls.size * ITERATIONS * 2
-
-unless failures.empty?
-  warn "FAIL: #{failures.size} of #{total} calls failed, first: #{failures.first}"
-  exit(1)
-end
-
-puts "PASS: #{total} calls returned the expected error"
 exit(0)

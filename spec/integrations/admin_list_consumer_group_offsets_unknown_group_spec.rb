@@ -17,8 +17,6 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/list_consumer_group_offsets_settled"
 
-$stdout.sync = true
-
 PARTITIONS = 2
 
 topic_name = "it-list-cg-offsets-unknown-#{SecureRandom.hex(6)}"

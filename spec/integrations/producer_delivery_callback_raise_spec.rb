@@ -24,8 +24,6 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/wait_for_topic"
 
-$stdout.sync = true
-
 BOOTSTRAP = "localhost:9092"
 TOPIC = "delivery-callback-raise-#{SecureRandom.hex(6)}"
 
@@ -50,17 +48,12 @@ begin
   second = producer
     .produce(topic: TOPIC, payload: "payload2", key: "key2")
     .wait(max_wait_timeout_ms: 15_000)
-rescue Rdkafka::AbstractHandle::WaitTimeoutError => e
-  warn "FAIL: delivery handle never resolved (#{e.class}); the raising callback skipped unlock"
+rescue Rdkafka::AbstractHandle::WaitTimeoutError
   exit(1)
 ensure
   producer.close
 end
 
-unless first.partition.is_a?(Integer) && second.offset >= 0
-  warn "FAIL: unexpected delivery reports: #{first.inspect} / #{second.inspect}"
-  exit(1)
-end
+exit(1) unless first.partition.is_a?(Integer) && second.offset >= 0
 
-puts "PASS: producer survived a raising delivery_callback and both deliveries resolved"
 exit(0)

@@ -17,13 +17,9 @@
 require_relative "support/mock_cluster"
 require "securerandom"
 
-$stdout.sync = true
-
 TOPIC = "it-consumer-group-coordinator-errors-#{SecureRandom.hex(6)}"
 WAIT_MS = 10_000
 ERRORS = %i[coordinator_not_available not_coordinator].freeze
-
-failures = []
 
 def tpl(offset = nil)
   Rdkafka::Consumer::TopicPartitionList.new.tap do |list|
@@ -49,9 +45,9 @@ MockCluster.run do |cluster|
 
     begin
       consumer.committed(tpl, WAIT_MS)
-      failures << "expected #{error} on OffsetFetch, got success"
+      exit(1)
     rescue Rdkafka::RdkafkaError => e
-      failures << "expected #{error}, got #{e.code}" unless e.code == error
+      exit(1) unless e.code == error
     end
   end
 
@@ -68,17 +64,9 @@ MockCluster.run do |cluster|
     retry
   end
 
-  failures << "expected offset 3, got #{offset.inspect}" unless offset == 3
-rescue => e
-  failures << "#{e.class}: #{e.message}"
+  exit(1) unless offset == 3
 ensure
   consumer&.close
 end
 
-if failures.empty?
-  puts "OK"
-  exit(0)
-end
-
-failures.each { |failure| puts "FAIL: #{failure}" }
-exit(1)
+exit(0)

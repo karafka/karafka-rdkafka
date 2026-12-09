@@ -29,8 +29,6 @@ require_relative "support/mock_cluster"
 require "logger"
 require "securerandom"
 
-$stdout.sync = true
-
 TOPIC = "it-share-consumer-close-late-assignment-#{SecureRandom.hex(6)}"
 # Keeps the metadata request in flight until the close has left the group
 METADATA_DELAY_MS = 1_000
@@ -64,21 +62,17 @@ class LogLines < Logger
   end
 end
 
-def fail!(message)
-  warn "FAIL: #{message}"
-  # A hung close holds the native client, so a regular exit would hang too
-  exit!(1)
-end
-
 def monotonic
   Process.clock_gettime(Process::CLOCK_MONOTONIC)
 end
 
-def wait_until(description)
+# A hung close holds the native client, so every failure exits with `exit!`: a regular exit would
+# hang too
+def wait_until
   deadline = monotonic + WAIT_TIMEOUT
 
   until yield
-    fail!("timed out waiting for #{description}") if monotonic > deadline
+    exit!(1) if monotonic > deadline
 
     sleep(0.05)
   end
@@ -109,7 +103,7 @@ MockCluster.run do |cluster|
   ).share_consumer
 
   # Metadata delayed before this point would also delay finding the coordinator
-  wait_until("the coordinator and broker connections") do
+  wait_until do
     consumer.events_poll(100)
     connected?(stats)
   end
@@ -120,7 +114,7 @@ MockCluster.run do |cluster|
 
   # Other metadata requests (e.g. one started by subscribe) cannot be told apart from the one of
   # the assignment in the tracked requests, so wait for librdkafka to log the latter
-  wait_until("the metadata request of the assignment") do
+  wait_until do
     consumer.events_poll(100)
     logs.seen?(ASSIGNMENT_METADATA_LOG)
   end
@@ -131,20 +125,18 @@ MockCluster.run do |cluster|
   close_started = monotonic
   closer = Thread.new { consumer.close }
 
-  fail!("ShareConsumer#close did not return within #{CLOSE_TIMEOUT}s") unless closer.join(CLOSE_TIMEOUT)
+  exit!(1) unless closer.join(CLOSE_TIMEOUT)
 
   close_duration = monotonic - close_started
 
   # Nothing sends a heartbeat after the leave, so the last one is the leave once one arrived
   # after the close started
   heartbeats = cluster.request_timestamps(:share_group_heartbeat)
-  fail!("the leave heartbeat never reached the mock cluster") unless heartbeats.size > heartbeats_before_close
+  exit!(1) unless heartbeats.size > heartbeats_before_close
 
   # A close that returned before its delayed leave response did not wait across the metadata
   # response, so it did not test the race
-  if close_duration < LEAVE_DELAY_MS / 1_000.0
-    fail!("the close returned in #{close_duration.round(2)}s, before its delayed leave response")
-  end
+  exit!(1) if close_duration < LEAVE_DELAY_MS / 1_000.0
 
   # The close must start before the metadata response of the assignment. Every metadata response
   # leaves the mock at least METADATA_DELAY_MS after its request, and the request of the
@@ -154,11 +146,7 @@ MockCluster.run do |cluster|
   join = heartbeats.first
   first_metadata_after_join = cluster.request_timestamps(:metadata).find { |metadata| metadata > join }
 
-  fail!("no metadata request reached the mock cluster after the join") unless first_metadata_after_join
+  exit!(1) unless first_metadata_after_join
 
-  unless leave < first_metadata_after_join + (METADATA_DELAY_MS * 1_000)
-    fail!("the leave heartbeat came after the metadata response: close window missed")
-  end
+  exit!(1) unless leave < first_metadata_after_join + (METADATA_DELAY_MS * 1_000)
 end
-
-puts "ShareConsumer#close returned"

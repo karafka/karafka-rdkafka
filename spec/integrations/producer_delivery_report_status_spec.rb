@@ -19,8 +19,6 @@
 require "rdkafka"
 require "securerandom"
 
-$stdout.sync = true
-
 config = Rdkafka::Config.new("bootstrap.servers": "localhost:9092")
 admin = config.admin
 producer = config.producer

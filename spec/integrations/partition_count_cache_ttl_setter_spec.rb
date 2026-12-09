@@ -17,8 +17,6 @@
 require "rdkafka"
 require "securerandom"
 
-$stdout.sync = true
-
 TOPIC = "partitions-count-cache-ttl-#{SecureRandom.hex(6)}"
 TTL_MS = 1_000
 
@@ -32,10 +30,7 @@ admin.create_topic(TOPIC, 1, 1).wait
 producer = config.producer
 initial = producer.partition_count(TOPIC)
 
-if initial != 1
-  warn "FAIL: expected 1 partition when warming the cache, got #{initial}"
-  exit(1)
-end
+exit(1) if initial != 1
 
 admin.create_partitions(TOPIC, 3).wait
 admin.close
@@ -44,20 +39,13 @@ sleep((TTL_MS / 1000.0) + 0.5)
 
 cached = producer.partition_count(TOPIC)
 
-if cached != 1
-  warn "FAIL: expected the default TTL to keep the cached count of 1, got #{cached}"
-  exit(1)
-end
+exit(1) if cached != 1
 
 Rdkafka::Config.partition_count_cache_ttl_ms = TTL_MS
 
 refreshed = producer.partition_count(TOPIC)
 producer.close
 
-if refreshed != 3
-  warn "FAIL: expected 3 partitions after lowering the TTL to #{TTL_MS} ms, got #{refreshed}"
-  exit(1)
-end
+exit(1) if refreshed != 3
 
-puts "PASS: the cached count was kept and refreshed once the lowered TTL passed"
 exit(0)

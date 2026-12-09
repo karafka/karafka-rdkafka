@@ -22,8 +22,6 @@ require "logger"
 require "securerandom"
 require_relative "support/fake_ssl_server"
 
-$stdout.sync = true
-
 captured_output = StringIO.new
 Rdkafka::Config.logger = Logger.new(captured_output)
 

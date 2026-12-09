@@ -19,8 +19,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 ITERATIONS = 25_000
 
 # A header value whose #to_s raises, to make produce fail after the delivery handle is registered.
@@ -45,14 +43,9 @@ after = registry.size
 producer.close
 
 growth = after - before
-puts "Registry growth after #{ITERATIONS} failed produces: #{growth}"
 
 # When fixed the failed produces leave nothing behind. Before the fix every call orphaned its
 # handle, so the registry would grow by ITERATIONS; a small ceiling separates the two cleanly.
-if growth > 100
-  warn "FAIL: registry grew by #{growth} over #{ITERATIONS} failed produces - delivery handles leak"
-  exit(1)
-end
+exit(1) if growth > 100
 
-puts "PASS: failed produce did not orphan delivery handles in the registry"
 exit(0)

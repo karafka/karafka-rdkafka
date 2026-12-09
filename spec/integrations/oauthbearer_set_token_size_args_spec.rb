@@ -22,8 +22,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 ITERATIONS = 2_000
 ERROR_SIZE = 16
 # librdkafka writes at most ERROR_SIZE - 1 characters and a NUL
@@ -46,7 +44,7 @@ begin
       extensions: i.even? ? nil : { "foo" => "bar" }
     )
 
-    failures << "iteration #{i}: response #{response}" unless response.zero?
+    failures << i unless response.zero?
   end
 ensure
   producer.close
@@ -64,7 +62,7 @@ begin
 
     next if response == Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE && error == EXPECTED_ERROR
 
-    failures << "iteration #{i}: response #{response}, error #{error.inspect}"
+    failures << i
   end
 ensure
   Rdkafka::Bindings.rd_kafka_destroy(native_client)
@@ -92,18 +90,14 @@ begin
 
     next if Rdkafka::RdkafkaError.new(response).code == :invalid_arg && error == EXPECTED_EXTENSION_ERROR
 
-    failures << "iteration #{i}: response #{response}, error #{error.inspect}"
-  rescue RangeError => e
-    failures << "iteration #{i}: #{e.class}: #{e.message}"
+    failures << i
+  rescue RangeError
+    failures << i
   end
 ensure
   Rdkafka::Bindings.rd_kafka_destroy(native_client)
 end
 
-unless failures.empty?
-  warn "FAIL: #{failures.size} of #{ITERATIONS * 3} calls failed, first: #{failures.first}"
-  exit(1)
-end
+exit(1) unless failures.empty?
 
-puts "PASS: #{ITERATIONS * 3} token set calls returned the expected result"
 exit(0)

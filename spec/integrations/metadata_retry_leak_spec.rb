@@ -27,8 +27,6 @@
 require "rdkafka"
 require_relative "support/native_call_counter"
 
-$stdout.sync = true
-
 # rd_kafka_metadata returns an error code and allocates the struct only when it is 0
 NativeCallCounter.watch(:rd_kafka_metadata, &:zero?)
 NativeCallCounter.watch(:rd_kafka_metadata_destroy)
@@ -72,14 +70,6 @@ ITERATIONS.times { probe(admin) }
 
 admin.close
 
-allocated = NativeCallCounter.count(:rd_kafka_metadata)
-released = NativeCallCounter.count(:rd_kafka_metadata_destroy)
-puts "Native metadata structs after #{ITERATIONS} retried fetches: #{allocated} allocated, #{released} destroyed"
+exit(1) unless NativeCallCounter.balanced?(:rd_kafka_metadata, :rd_kafka_metadata_destroy)
 
-unless NativeCallCounter.balanced?(:rd_kafka_metadata, :rd_kafka_metadata_destroy)
-  warn "FAIL: #{allocated} metadata structs allocated but #{released} destroyed - metadata struct still leaks"
-  exit(1)
-end
-
-puts "PASS: retried metadata fetch did not leak the native metadata struct"
 exit(0)

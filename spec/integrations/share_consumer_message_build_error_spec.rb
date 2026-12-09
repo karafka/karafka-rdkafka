@@ -24,8 +24,6 @@ require_relative "support/mock_cluster"
 require_relative "support/corrupted_record_batch"
 require "securerandom"
 
-$stdout.sync = true
-
 TOPIC = "it-share-consumer-message-build-error-#{SecureRandom.uuid}"
 PARTITION = 1
 TIMEOUT = 30

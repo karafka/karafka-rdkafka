@@ -15,10 +15,7 @@
 
 require "rdkafka"
 require "securerandom"
-require "json"
 require_relative "support/wait_for_topic"
-
-$stdout.sync = true
 
 BOOTSTRAP = "localhost:9092"
 TOPIC = "stats-integration-consumer-#{SecureRandom.hex(6)}"
@@ -70,24 +67,10 @@ filtered_stat = filtered_stats.reverse.find do |s|
   (s["topics"][TOPIC] || {}).fetch("partitions", {}).size > 100
 end
 
-if filtered_stat.nil?
-  puts "FAIL: No stats with partition data found"
-  exit(1)
-end
+exit(1) if filtered_stat.nil?
 
 partitions = filtered_stat["topics"][TOPIC]["partitions"]
-partition_count = partitions.keys.count { |k| k != "-1" }
 
-puts
-puts "Consumer with #{PARTITIONS} assigned partitions (filter enabled):"
-puts "  Partitions reported: #{partition_count}"
-puts "  JSON size:           #{JSON.generate(filtered_stat).bytesize} bytes"
-puts
+exit(1) if partitions.keys.count { |k| k != "-1" } < PARTITIONS
 
-if partition_count >= PARTITIONS
-  puts "PASS: All #{partition_count} assigned partitions present in filtered stats"
-  exit(0)
-else
-  puts "FAIL: Expected #{PARTITIONS} partitions, got #{partition_count}"
-  exit(1)
-end
+exit(0)

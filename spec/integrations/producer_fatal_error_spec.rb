@@ -22,8 +22,6 @@ require "securerandom"
 # Include testing utilities for Producer in test environment
 Rdkafka::Producer.include(Rdkafka::Testing)
 
-$stdout.sync = true
-
 def test_fatal_error_remapping(producer, error_code, error_symbol, description)
   error_received = nil
   error_callback = lambda do |error|
@@ -37,62 +35,35 @@ def test_fatal_error_remapping(producer, error_code, error_symbol, description)
   result = producer.trigger_test_fatal_error(error_code, description)
 
   # Should return RD_KAFKA_RESP_ERR_NO_ERROR (0) if successful
-  unless result == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
-
-    return false
-  end
+  return false unless result == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
 
   # Immediately check the fatal error details before any other errors can occur
   # This is important in environments without Kafka where broker connection errors
   # could trigger another fatal error and overwrite our test error
   fatal_details = producer.fatal_error
 
-  unless fatal_details
+  return false unless fatal_details
 
-    return false
-  end
-
-  unless fatal_details[:error_code] == error_code
-
-    return false
-  end
+  return false unless fatal_details[:error_code] == error_code
 
   # Give some time for the error callback to be triggered
   sleep 0.2
 
   # Verify the error callback was called
-  unless error_received
-
-    return false
-  end
+  return false unless error_received
 
   # The error should have the actual fatal error code, not -150
-  unless error_received.rdkafka_response == error_code
+  return false unless error_received.rdkafka_response == error_code
 
-    return false
-  end
-
-  unless error_received.code == error_symbol
-
-    return false
-  end
+  return false unless error_received.code == error_symbol
 
   # The fatal flag should be set
-  unless error_received.fatal?
-
-    return false
-  end
+  return false unless error_received.fatal?
 
   # The error message should contain our test reason
-  unless error_received.broker_message.include?("test_fatal_error")
+  return false unless error_received.broker_message.include?("test_fatal_error")
 
-    return false
-  end
-
-  unless error_received.broker_message.include?(description)
-
-    return false
-  end
+  return false unless error_received.broker_message.include?(description)
 
   true
 end
@@ -108,7 +79,6 @@ def test_rd_kafka_fatal_error_function
   result = producer.fatal_error
 
   unless result.nil?
-
     producer.close
     return false
   end
@@ -122,25 +92,21 @@ def test_rd_kafka_fatal_error_function
   result = producer.fatal_error
 
   unless result
-
     producer.close
     return false
   end
 
   unless result[:error_code] == 47
-
     producer.close
     return false
   end
 
   unless result[:error_string].include?("test_fatal_error")
-
     producer.close
     return false
   end
 
   unless result[:error_string].include?("Test fatal error")
-
     producer.close
     return false
   end
@@ -194,7 +160,6 @@ begin
   if all_passed
     exit(0)
   else
-
     exit(1)
   end
 rescue

@@ -20,8 +20,6 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/share_group"
 
-$stdout.sync = true
-
 BOOTSTRAP = "127.0.0.1:9092"
 TOPIC = "share-multi-#{SecureRandom.hex(6)}"
 GROUP = "share-multi-group-#{SecureRandom.hex(4)}"
@@ -91,21 +89,5 @@ threads.each(&:join)
 
 all = consumed.flat_map { |records| records.map(&:first) }
 expected = MESSAGES.times.map { |i| "payload-#{i}" }
-missing = expected - all
 
-if missing.any?
-  duplicated = all.tally.select { |_, count| count > 1 }
-  puts "FAILED: expected every record to be delivered at least once"
-  puts "  member 0: #{consumed[0].size} records, member 1: #{consumed[1].size} records"
-  puts "  member 0 delivery counts: #{consumed[0].map(&:last).tally}"
-  puts "  member 1 delivery counts: #{consumed[1].map(&:last).tally}"
-  puts "  missing: #{missing.first(5).inspect} (#{missing.size} total)"
-  puts "  duplicated: #{duplicated.keys.first(5).inspect} (#{duplicated.size} total)"
-  exit 1
-end
-
-redelivered = all.tally.count { |_, count| count > 1 }
-note = redelivered.positive? ? " (#{redelivered} record(s) redelivered under at-least-once share semantics)" : ""
-
-puts "share consumer multi member OK " \
-  "(member 0: #{consumed[0].size} records, member 1: #{consumed[1].size} records)#{note}"
+exit(1) unless (expected - all).empty?

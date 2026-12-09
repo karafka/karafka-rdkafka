@@ -21,10 +21,7 @@
 
 require "rdkafka"
 require "securerandom"
-require_relative "support/assert"
 require_relative "support/share_group"
-
-$stdout.sync = true
 
 BOOTSTRAP = "127.0.0.1:9092"
 TOPIC = "share-events-poll-#{SecureRandom.hex(6)}"
@@ -56,7 +53,7 @@ consumer = Rdkafka::Config.new(
 # ShareConsumer#name is available immediately (before the first poll); it is what correlates this
 # consumer with the statistics it emits.
 name = consumer.name
-assert(name.is_a?(String) && !name.empty?, "expected a non-empty ShareConsumer#name, got #{name.inspect}")
+exit(1) unless name.is_a?(String) && !name.empty?
 
 consumer.subscribe(TOPIC)
 
@@ -66,7 +63,7 @@ consumed = 0
   consumed += consumer.poll(500).size
   break if consumed >= 1
 end
-assert(consumed >= 1, "expected to acquire at least one record via #poll, got #{consumed}")
+exit(1) unless consumed >= 1
 
 # Phase 2: stop polling for records entirely. Only pump #events_poll. Record how many events the
 # main queue serves and how many stats callbacks for THIS consumer arrive during this window.
@@ -76,7 +73,7 @@ events_served = 0
 # events_poll must never deliver records - it returns an Integer event count, not messages.
 50.times do
   served = consumer.events_poll(100)
-  assert(served.is_a?(Integer), "expected events_poll to return an Integer event count, got #{served.inspect}")
+  exit(1) unless served.is_a?(Integer)
   events_served += served
 
   # Stop once we have observed fresh statistics arrive purely through events_poll.
@@ -86,16 +83,12 @@ end
 stats_after = stats.count { |s| s["name"] == name }
 fresh_stats = stats_after - stats_before
 
-assert(
-  fresh_stats >= 2,
-  "expected the statistics callback to keep firing for #{name.inspect} while only events_poll ran, " \
-  "got #{fresh_stats} new callbacks (#{stats_before} -> #{stats_after})"
-)
-assert(events_served >= 1, "expected events_poll to serve at least one main-queue event, got #{events_served}")
+exit(1) unless fresh_stats >= 2
+exit(1) unless events_served >= 1
 
 # events_poll_nb (non-GVL-releasing variant) must behave the same way: an Integer count, no records.
 nb_served = consumer.events_poll_nb(0)
-assert(nb_served.is_a?(Integer), "expected events_poll_nb to return an Integer, got #{nb_served.inspect}")
+exit(1) unless nb_served.is_a?(Integer)
 
 consumer.close
 Rdkafka::Config.statistics_callback = nil
@@ -107,7 +100,7 @@ closed_raised = begin
 rescue Rdkafka::ClosedConsumerError
   true
 end
-assert(closed_raised, "expected events_poll on a closed consumer to raise ClosedConsumerError")
+exit(1) unless closed_raised
 
 closed_nb_raised = begin
   consumer.events_poll_nb(0)
@@ -115,8 +108,4 @@ closed_nb_raised = begin
 rescue Rdkafka::ClosedConsumerError
   true
 end
-assert(closed_nb_raised, "expected events_poll_nb on a closed consumer to raise ClosedConsumerError")
-
-puts "share consumer events_poll OK"
-puts "  acquired #{consumed} record(s) via poll, then served #{events_served} main-queue event(s) via events_poll only"
-puts "  statistics callbacks for #{name}: +#{fresh_stats} during the events_poll-only window"
+exit(1) unless closed_nb_raised

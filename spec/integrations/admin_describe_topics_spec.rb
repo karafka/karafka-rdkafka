@@ -17,8 +17,6 @@
 require "rdkafka"
 require "securerandom"
 
-$stdout.sync = true
-
 PARTITIONS = 3
 
 # A topic that was just created can be missing from the broker's metadata for a moment, so retry

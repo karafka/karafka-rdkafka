@@ -16,10 +16,7 @@
 
 require "rdkafka"
 require "securerandom"
-require_relative "support/assert"
 require_relative "support/share_group"
-
-$stdout.sync = true
 
 BOOTSTRAP = "127.0.0.1:9092"
 TOPIC = "share-implicit-#{SecureRandom.hex(6)}"
@@ -51,46 +48,29 @@ consumer.subscribe(TOPIC)
 # record whose acquisition lock expires before the implicit accept on the next poll becomes
 # available again and may be redelivered (with an incremented delivery_count). Keying on the
 # payload means a redelivery cannot end the loop before every distinct record has been seen, nor
-# fail the assertions below - it is only counted as an informational redelivery.
+# fail the assertions below.
 first_delivery = {}
-redeliveries = 0
-
 30.times do
   batch = consumer.poll(1_000)
 
   batch.each do |message|
-    assert(message.is_a?(Rdkafka::ShareConsumer::Message), "expected ShareConsumer::Message, got #{message.class}")
-    assert(!message.error?, "unexpected record-level error: #{message.error}")
+    exit(1) unless message.is_a?(Rdkafka::ShareConsumer::Message)
+    exit(1) if message.error?
 
-    if first_delivery.key?(message.payload)
-      redeliveries += 1
-    else
-      first_delivery[message.payload] = message
-    end
+    first_delivery[message.payload] ||= message
   end
 
   break if first_delivery.size >= MESSAGES
 end
 
-assert(
-  first_delivery.size == MESSAGES,
-  "expected #{MESSAGES} distinct records on first delivery, got #{first_delivery.size}"
-)
-assert(
-  first_delivery.keys.sort == MESSAGES.times.map { |i| "payload-#{i}" }.sort,
-  "payload mismatch: #{first_delivery.keys.sort.inspect}"
-)
-assert(
-  first_delivery.values.map(&:key).sort == MESSAGES.times.map { |i| "key-#{i}" }.sort,
-  "key mismatch: #{first_delivery.values.map(&:key).sort.inspect}"
-)
+exit(1) unless first_delivery.size == MESSAGES
+exit(1) unless first_delivery.keys.sort == MESSAGES.times.map { |i| "payload-#{i}" }.sort
+exit(1) unless first_delivery.values.map(&:key).sort == MESSAGES.times.map { |i| "key-#{i}" }.sort
+
 # The first delivery of a record in a brand-new group is always delivery_count 1 (there is no
 # prior member that could have released it), independent of any later redelivery.
-assert(
-  first_delivery.values.all? { |m| m.delivery_count == 1 },
-  "expected delivery_count 1 on first delivery, got #{first_delivery.values.map(&:delivery_count).tally.inspect}"
-)
-assert(first_delivery.values.all? { |m| m.timestamp.is_a?(Time) }, "expected every record to carry a Time timestamp")
+exit(1) unless first_delivery.values.all? { |m| m.delivery_count == 1 }
+exit(1) unless first_delivery.values.all? { |m| m.timestamp.is_a?(Time) }
 
 # Flush the implicit accept of the last delivered batch to the broker, then close so this member
 # leaves the group having acknowledged everything.
@@ -110,18 +90,11 @@ verifier.subscribe(TOPIC)
 redelivered = []
 10.times do
   verifier.poll(500).each do |message|
-    assert(message.is_a?(Rdkafka::ShareConsumer::Message), "expected ShareConsumer::Message, got #{message.class}")
+    exit(1) unless message.is_a?(Rdkafka::ShareConsumer::Message)
     redelivered << message.payload
   end
 end
 
 verifier.close
 
-assert(
-  redelivered.empty?,
-  "expected no redelivery after implicit accept, got #{redelivered.inspect}"
-)
-
-note = redeliveries.positive? ? " (#{redeliveries} redelivery/-ies observed within the first member under at-least-once share semantics)" : ""
-puts "share consumer implicit acknowledgement OK " \
-  "(#{first_delivery.size} distinct records accepted, none redelivered to a second member)#{note}"
+exit(1) unless redelivered.empty?

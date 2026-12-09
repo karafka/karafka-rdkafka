@@ -58,15 +58,6 @@ def librdkafka_mapped?
   File.readlines("/proc/self/maps").grep(/librdkafka/).any?
 end
 
-def librdkafka_threads
-  Dir.children("/proc/self/task").filter_map do |tid|
-    name = File.read("/proc/self/task/#{tid}/comm").strip
-    name if name.start_with?("rdk")
-  rescue Errno::ENOENT, Errno::ESRCH
-    nil
-  end
-end
-
 def unmap_librdkafka(path)
   handle = Dl.dlopen(path, Dl::RTLD_LAZY | Dl::RTLD_NOLOAD)
   return false if handle.null?
@@ -97,6 +88,7 @@ def leak_native_handle
 end
 
 if CHILD_MODE
+  # The parent reads this output, and `exit!` below skips flushing it
   $stdout.sync = true
 
   # Filled in after the require below. The hook has to be registered first so that LIFO ordering
@@ -104,14 +96,10 @@ if CHILD_MODE
   librdkafka = {}
 
   at_exit do
-    live = librdkafka_threads
-
     unless unmap_librdkafka(librdkafka.fetch(:path))
       puts "UNMAP_UNAVAILABLE"
       next
     end
-
-    puts "unmapped with #{live.length} librdkafka thread(s) live: #{live.sort.join(", ")}"
 
     # Give a parked thread the chance to wake up and return into the hole.
     sleep WAIT_SECONDS
@@ -148,16 +136,10 @@ if CHILD_MODE
   # Let librdkafka spin up its main/broker threads.
   sleep 1
 
-  puts "BODY_DONE mode=#{CHILD_MODE} threads=#{librdkafka_threads.length}"
   exit(0)
 end
 
-$stdout.sync = true
-
-unless RbConfig::CONFIG["host_os"].include?("linux")
-  puts "SKIP: #{RbConfig::CONFIG["host_os"]} has no exit-time dlclose path for this hazard"
-  exit(0)
-end
+exit(0) unless RbConfig::CONFIG["host_os"].include?("linux")
 
 # Inherited by every child: the expected crashes must not dump cores. Set here rather than as a
 # `spawn` option, which JRuby does not support.
@@ -183,49 +165,30 @@ def run_child(mode)
   _, status = Process.waitpid2(pid)
 
   if status.signaled?
-    [:crashed, "#{output}died on SIG#{Signal.signame(status.termsig)}\n"]
+    :crashed
   elsif output.include?("UNMAP_UNAVAILABLE")
-    [:unmap_unavailable, output]
+    :unmap_unavailable
   elsif status.success? && output.include?("SURVIVED")
-    [:survived, output]
+    :survived
   else
-    [:error, "#{output}exited with #{status.exitstatus}\n"]
+    :error
   end
 end
 
 def tally(mode)
-  results = Array.new(RUNS) { run_child(mode) }
-  counts = results.map(&:first).tally
-  puts "#{mode}: #{counts.map { |outcome, n| "#{outcome}=#{n}" }.join(" ")}"
-  [counts, results]
+  Array.new(RUNS) { run_child(mode) }.tally
 end
 
-puts "Running #{RUNS} children per mode, #{CLIENTS} clients each"
+leaked_counts = tally("leaked")
 
-leaked_counts, leaked_results = tally("leaked")
+# musl's dlclose is a no-op, so librdkafka cannot be unmapped there
+exit(0) if leaked_counts[:unmap_unavailable] == RUNS
 
-if leaked_counts[:unmap_unavailable] == RUNS
-  puts "SKIP: librdkafka cannot be unmapped on this platform (musl dlclose is a no-op)"
-  exit(0)
-end
+# Leaked native handles that do not crash on the unmap mean this environment does not reproduce
+# the hazard, so the managed result would prove nothing
+exit(0) unless leaked_counts[:crashed] == RUNS
 
-unless leaked_counts[:crashed] == RUNS
-  warn "SKIP: leaked native handles did not crash on the unmap, so this environment does not " \
-    "reproduce the hazard and the managed result would prove nothing"
-  leaked_results.each { |outcome, output| warn "  #{outcome}: #{output.lines.last(2).join("  ")}" }
-  exit(0)
-end
+# A managed child that did not survive the unmap means live clients reach the shutdown sweep again
+exit(1) unless tally("managed").except(:survived).empty?
 
-managed_counts, managed_results = tally("managed")
-unexpected = managed_counts.except(:survived)
-
-if unexpected.any?
-  warn "FAIL: #{unexpected.values.sum}/#{RUNS} managed children did not survive the unmap - " \
-    "live clients are reaching the shutdown sweep again"
-  managed_results.each { |outcome, output| warn "  #{outcome}: #{output}" }
-  exit(1)
-end
-
-puts "PASS: leaked native handles crash on the unmap (#{leaked_counts[:crashed]}/#{RUNS}) while the " \
-  "gem's cleanup keeps every managed child alive (#{managed_counts[:survived]}/#{RUNS})"
 exit(0)

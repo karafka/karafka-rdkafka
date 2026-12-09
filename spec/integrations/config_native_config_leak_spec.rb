@@ -22,8 +22,6 @@ require "rdkafka"
 require_relative "support/native_call_counter"
 require_relative "support/memory"
 
-$stdout.sync = true
-
 if defined?(JRUBY_VERSION)
   NativeCallCounter.watch(:rd_kafka_conf_new)
   NativeCallCounter.watch(:rd_kafka_conf_destroy)
@@ -53,27 +51,11 @@ GC.start
 after = measurable ? rss_kb : 0
 
 if defined?(JRUBY_VERSION)
-  allocated = NativeCallCounter.count(:rd_kafka_conf_new)
-  released = NativeCallCounter.count(:rd_kafka_conf_destroy)
-  puts "Native confs after #{ITERATIONS} failed creations: #{allocated} allocated, #{released} destroyed"
-
-  unless NativeCallCounter.balanced?(:rd_kafka_conf_new, :rd_kafka_conf_destroy)
-    warn "FAIL: #{allocated} confs allocated but #{released} destroyed - the conf still leaks"
-    exit(1)
-  end
+  exit(1) unless NativeCallCounter.balanced?(:rd_kafka_conf_new, :rd_kafka_conf_destroy)
 elsif measurable
-  delta = after - before
-  puts "RSS delta after #{ITERATIONS} failed creations: #{delta} KB"
-
   # When fixed this is well under 1 MB of noise. Leaking the conf (~3 KB) per call is ~150 MB at
   # this iteration count, so a 25 MB ceiling separates the two cleanly.
-  if delta > 25_000
-    warn "FAIL: RSS grew #{delta} KB over #{ITERATIONS} failed creations - the conf still leaks"
-    exit(1)
-  end
-else
-  puts "RSS not measurable on this platform; exercised #{ITERATIONS} failed creations without crashing"
+  exit(1) if after - before > 25_000
 end
 
-puts "PASS: failed client creation did not leak the native config"
 exit(0)

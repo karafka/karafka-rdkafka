@@ -16,10 +16,7 @@
 
 require "rdkafka"
 require "securerandom"
-require "json"
 require_relative "support/wait_for_topic"
-
-$stdout.sync = true
 
 BOOTSTRAP = "localhost:9092"
 TOPIC = "stats-integration-assign-#{SecureRandom.hex(6)}"
@@ -120,45 +117,17 @@ unfiltered_stat = unfiltered_stats.reverse.find do |s|
   (s["topics"][TOPIC] || {}).fetch("partitions", {}).size > 100
 end
 
-if filtered_stat.nil?
-  puts "FAIL: No filtered stats with partition data found"
-  exit(1)
-end
+exit(1) if filtered_stat.nil?
 
 filtered_partitions = filtered_stat["topics"][TOPIC]["partitions"]
 filtered_ids = filtered_partitions.keys.reject { |k| k == "-1" }.map(&:to_i).sort
-filtered_count = filtered_ids.size
 
-puts
-puts "Consumer with assign() — #{ASSIGNED_PARTITIONS.size}/#{PARTITIONS} partitions assigned:"
-puts "  Filter enabled:  #{filtered_count} partitions reported (#{filtered_ids.inspect})"
-
-if unfiltered_stat
-  unfiltered_partitions = unfiltered_stat["topics"][TOPIC]["partitions"]
-  unfiltered_count = unfiltered_partitions.keys.count { |k| k != "-1" }
-  puts "  Filter disabled: #{unfiltered_count} partitions reported"
-  puts "  JSON size filtered:   #{JSON.generate(filtered_stat).bytesize} bytes"
-  puts "  JSON size unfiltered: #{JSON.generate(unfiltered_stat).bytesize} bytes"
-end
-puts
-
-if filtered_count != ASSIGNED_PARTITIONS.size
-  puts "FAIL: Expected #{ASSIGNED_PARTITIONS.size} partitions, got #{filtered_count}"
-  exit(1)
-end
-
-if filtered_ids != ASSIGNED_PARTITIONS
-  puts "FAIL: Expected partitions #{ASSIGNED_PARTITIONS.inspect}, got #{filtered_ids.inspect}"
-  exit(1)
-end
+exit(1) if filtered_ids.size != ASSIGNED_PARTITIONS.size
+exit(1) if filtered_ids != ASSIGNED_PARTITIONS
 
 if unfiltered_stat
   unfiltered_count = unfiltered_stat["topics"][TOPIC]["partitions"].keys.count { |k| k != "-1" }
-  if unfiltered_count < PARTITIONS
-    puts "FAIL: Unfiltered baseline should report all #{PARTITIONS} partitions, got #{unfiltered_count}"
-    exit(1)
-  end
+  exit(1) if unfiltered_count < PARTITIONS
 end
 
-puts "PASS: Only #{filtered_count} assigned partitions present in filtered stats (out of #{PARTITIONS} total)"
 exit(0)

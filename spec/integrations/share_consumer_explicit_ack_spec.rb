@@ -15,10 +15,7 @@
 
 require "rdkafka"
 require "securerandom"
-require_relative "support/assert"
 require_relative "support/share_group"
-
-$stdout.sync = true
 
 BOOTSTRAP = "127.0.0.1:9092"
 TOPIC = "share-explicit-#{SecureRandom.hex(6)}"
@@ -60,7 +57,7 @@ rejected_offset = nil
   batch = consumer.poll(1_000)
 
   batch.each do |message|
-    assert(!message.error?, "unexpected record-level error: #{message.error}")
+    exit(1) if message.error?
 
     first_delivery << message.payload
 
@@ -79,20 +76,14 @@ rejected_offset = nil
   break if first_delivery.size >= MESSAGES
 end
 
-assert(
-  first_delivery.sort == MESSAGES.times.map { |i| "payload-#{i}" }.sort,
-  "expected all #{MESSAGES} messages in first delivery, got #{first_delivery.inspect}"
-)
+exit(1) unless first_delivery.sort == MESSAGES.times.map { |i| "payload-#{i}" }.sort
 
 # Flush the acknowledgements and check the per-partition results
 results = consumer.commit_sync
 
-results&.to_h&.each do |topic, partitions|
+results&.to_h&.each_value do |partitions|
   partitions.each do |partition|
-    assert(
-      partition.err == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR,
-      "commit_sync reported error #{partition.err} for #{topic}/#{partition.partition}"
-    )
+    exit(1) unless partition.err == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
   end
 end
 
@@ -116,10 +107,7 @@ drain_rounds_after_released = 0
 
   batch.each do |message|
     # A record that fails to build is surfaced by poll as a bare RdkafkaError, not a Message.
-    assert(
-      message.is_a?(Rdkafka::ShareConsumer::Message),
-      "expected a ShareConsumer::Message during redelivery, got #{message.class}: #{message}"
-    )
+    exit(1) unless message.is_a?(Rdkafka::ShareConsumer::Message)
     redelivered[message.payload] ||= message
     consumer.acknowledge(message, :accept)
   end
@@ -131,45 +119,31 @@ drain_rounds_after_released = 0
 end
 
 released = redelivered["payload-1"]
-assert(!released.nil?, "expected the released payload-1 to be redelivered, got #{redelivered.keys.inspect}")
-assert(released.offset == released_offset, "redelivered offset mismatch for payload-1")
-assert(
-  released.delivery_count >= 2,
-  "expected delivery_count >= 2 on the released record's redelivery, got #{released.delivery_count}"
-)
-assert(
-  !redelivered.key?("payload-2"),
-  "the rejected payload-2 must not be redelivered, but it was"
-)
-
-extra_redeliveries = redelivered.keys - ["payload-1"]
+exit(1) if released.nil?
+exit(1) unless released.offset == released_offset
+exit(1) unless released.delivery_count >= 2
+exit(1) if redelivered.key?("payload-2")
 
 consumer.commit_sync
 
 # Give the async acknowledgement commit callback a chance to be serviced by poll
 5.times { consumer.poll(200) }
 
-assert(ack_callback_results.any?, "acknowledgement commit callback was never invoked")
+exit(1) unless ack_callback_results.any?
 
 acknowledged_offsets = ack_callback_results.flat_map do |results_list, _error|
   results_list.flat_map { |entry| entry[:offsets] }
 end
 
-assert(
-  acknowledged_offsets.include?(rejected_offset),
-  "acknowledgement commit callback did not report the rejected offset"
-)
+exit(1) unless acknowledged_offsets.include?(rejected_offset)
 
 ack_callback_results.each do |results_list, error|
-  assert(error.nil?, "acknowledgement commit callback reported error: #{error}")
+  exit(1) unless error.nil?
 
   results_list.each do |entry|
-    assert(entry[:topic] == TOPIC, "unexpected topic in ack callback: #{entry[:topic]}")
-    assert(entry[:partition] == 0, "unexpected partition in ack callback: #{entry[:partition]}")
+    exit(1) unless entry[:topic] == TOPIC
+    exit(1) unless entry[:partition] == 0
   end
 end
 
 consumer.close
-
-note = extra_redeliveries.empty? ? "" : " (#{extra_redeliveries.size} accepted record(s) also redelivered under at-least-once share semantics: #{extra_redeliveries.inspect})"
-puts "share consumer explicit acknowledgement OK#{note}"

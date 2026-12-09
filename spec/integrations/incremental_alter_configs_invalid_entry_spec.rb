@@ -21,8 +21,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 admin = Rdkafka::Config.new("bootstrap.servers": "localhost:9092").admin
 
 resources_with_configs = [
@@ -41,11 +39,9 @@ resources_with_configs = [
 
 begin
   admin.incremental_alter_configs(resources_with_configs)
-  warn "FAIL: incremental_alter_configs silently accepted an invalid entry instead of raising"
   admin.close
   exit(1)
-rescue Rdkafka::RdkafkaError => e
+rescue Rdkafka::RdkafkaError
   admin.close
-  puts "PASS: incremental_alter_configs raised for the rejected entry (#{e.code})"
   exit(0)
 end

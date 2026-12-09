@@ -19,14 +19,10 @@
 require_relative "support/mock_cluster"
 require "securerandom"
 
-$stdout.sync = true
-
 TOPIC = "it-admin-coordinator-errors-#{SecureRandom.hex(6)}"
 GROUP_ID = "it-admin-coordinator-errors-#{SecureRandom.hex(6)}"
 WAIT_MS = 10_000
 ERRORS = %i[coordinator_not_available not_coordinator].freeze
-
-failures = []
 
 def tpl(offset)
   Rdkafka::Consumer::TopicPartitionList.new.tap do |list|
@@ -43,23 +39,15 @@ MockCluster.run do |cluster|
 
     begin
       admin.alter_consumer_group_offsets(GROUP_ID, tpl(1)).wait(max_wait_timeout_ms: WAIT_MS)
-      failures << "expected #{error} on AlterConsumerGroupOffsets, got success"
+      exit(1)
     rescue Rdkafka::RdkafkaError => e
-      failures << "expected #{error}, got #{e.code}" unless e.code == error
+      exit(1) unless e.code == error
     end
   end
 
   admin.alter_consumer_group_offsets(GROUP_ID, tpl(7)).wait(max_wait_timeout_ms: WAIT_MS)
-rescue => e
-  failures << "#{e.class}: #{e.message}"
 ensure
   admin&.close
 end
 
-if failures.empty?
-  puts "OK"
-  exit(0)
-end
-
-failures.each { |failure| puts "FAIL: #{failure}" }
-exit(1)
+exit(0)

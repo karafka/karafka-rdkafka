@@ -16,10 +16,7 @@
 
 require "rdkafka"
 require "securerandom"
-require_relative "support/assert"
 require_relative "support/share_group"
-
-$stdout.sync = true
 
 BOOTSTRAP = "127.0.0.1:9092"
 TOPIC = "share-stats-#{SecureRandom.hex(6)}"
@@ -64,13 +61,6 @@ def collect_share_stats(topic, extra_config)
   [stats, consumed, name_before_poll]
 end
 
-# Returns the number of partitions visible in the topics section of a stats payload
-def visible_partitions(stat, topic)
-  partitions = stat.dig("topics", topic, "partitions") || {}
-  # The UA (-1) partition is bookkeeping, not a real partition
-  partitions.keys.count { |k| k != "-1" }
-end
-
 admin = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).admin
 admin.create_topic(TOPIC, PARTITIONS, 1).wait(max_wait_timeout_ms: 15_000)
 admin.close
@@ -85,40 +75,31 @@ producer.close
 # Unfiltered: default statistics.unassigned.include (true)
 unfiltered_stats, unfiltered_consumed, unfiltered_name = collect_share_stats(TOPIC, {})
 
-assert(unfiltered_stats.size >= 2, "expected statistics callbacks for a share consumer, got #{unfiltered_stats.size}")
-assert(unfiltered_consumed >= MESSAGES, "expected #{MESSAGES} records consumed, got #{unfiltered_consumed}")
-assert(unfiltered_stats.all? { |s| s["type"] == "consumer" }, "expected consumer-type stats")
+exit(1) unless unfiltered_stats.size >= 2
+exit(1) unless unfiltered_consumed >= MESSAGES
+exit(1) unless unfiltered_stats.all? { |s| s["type"] == "consumer" }
 
 # ShareConsumer#name must be usable to correlate this consumer with the statistics it emits.
 # It has to be a real, non-empty name captured before the first poll, and it has to equal the
 # "name" field librdkafka puts in the statistics JSON - otherwise a downstream that filters the
 # global statistics callback by consumer name (e.g. Karafka) drops every share-consumer stat.
-assert(unfiltered_name.is_a?(String) && !unfiltered_name.empty?, "expected ShareConsumer#name to be a non-empty String right after creation, got #{unfiltered_name.inspect}")
+exit(1) unless unfiltered_name.is_a?(String) && !unfiltered_name.empty?
 stat_names = unfiltered_stats.map { |s| s["name"] }.compact.uniq
-assert(stat_names.include?(unfiltered_name), "expected ShareConsumer#name (#{unfiltered_name.inspect}) to match the statistics name field #{stat_names.inspect}")
+exit(1) unless stat_names.include?(unfiltered_name)
 
 cgrp_stat = unfiltered_stats.reverse.find { |s| s["cgrp"] }
-assert(!cgrp_stat.nil?, "expected the cgrp section in share consumer statistics")
-assert(cgrp_stat["cgrp"].key?("state"), "expected cgrp state in share consumer statistics")
-
-unfiltered_visible = unfiltered_stats.map { |s| visible_partitions(s, TOPIC) }.max
+exit(1) if cgrp_stat.nil?
+exit(1) unless cgrp_stat["cgrp"].key?("state")
 
 # Filtered: statistics.unassigned.include=false (karafka-rdkafka patch). Empirically the
 # share fetch path bypasses the regular per-partition stats bookkeeping entirely, so the
 # topics section carries no partition entries for share consumers in either mode and the
-# filter patch needs no share-consumer special-casing (see the visibility summary printed
-# below). Share-group instrumentation has to be built from cgrp, per-message delivery counts
+# filter patch needs no share-consumer special-casing. Share-group instrumentation has to be built from cgrp, per-message delivery counts
 # and the acknowledgement commit callback until librdkafka exposes share stats.
 filtered_stats, filtered_consumed = collect_share_stats(TOPIC, { "statistics.unassigned.include": false })
 
-assert(filtered_stats.size >= 2, "expected statistics callbacks with the filter enabled, got #{filtered_stats.size}")
-assert(filtered_consumed >= MESSAGES, "expected #{MESSAGES} records consumed with filter, got #{filtered_consumed}")
+exit(1) unless filtered_stats.size >= 2
+exit(1) unless filtered_consumed >= MESSAGES
 
 filtered_cgrp = filtered_stats.reverse.find { |s| s["cgrp"] }
-assert(!filtered_cgrp.nil?, "expected the cgrp section to survive the unassigned filter")
-
-filtered_visible = filtered_stats.map { |s| visible_partitions(s, TOPIC) }.max
-
-puts "share consumer statistics OK"
-puts "  unfiltered: #{unfiltered_stats.size} callbacks, max #{unfiltered_visible}/#{PARTITIONS} partitions visible"
-puts "  filtered:   #{filtered_stats.size} callbacks, max #{filtered_visible}/#{PARTITIONS} partitions visible"
+exit(1) if filtered_cgrp.nil?

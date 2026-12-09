@@ -23,10 +23,7 @@
 
 require "rdkafka"
 require "securerandom"
-require_relative "support/assert"
 require_relative "support/share_group"
-
-$stdout.sync = true
 
 BOOTSTRAP = "127.0.0.1:9092"
 MESSAGES_PER_PARTITION = 20
@@ -71,10 +68,7 @@ def run_scenario(partitions)
     next if batch.empty?
 
     batch.each do |message|
-      assert(
-        message.is_a?(Rdkafka::ShareConsumer::Message),
-        "expected a ShareConsumer::Message, got #{message.class}: #{message}"
-      )
+      exit(1) unless message.is_a?(Rdkafka::ShareConsumer::Message)
     end
 
     slices = Hash.new { |hash, key| hash[key] = [] }
@@ -93,10 +87,7 @@ def run_scenario(partitions)
 
   consumer.commit_sync
 
-  assert(
-    messages.map(&:partition).uniq.sort == partitions.times.to_a,
-    "expected records from all #{partitions} partition(s), got #{messages.map(&:partition).tally.inspect}"
-  )
+  exit(1) unless messages.map(&:partition).uniq.sort == partitions.times.to_a
 
   expected = messages.map { |message| [message.partition, message.offset] }.sort
   acknowledged = []
@@ -107,14 +98,10 @@ def run_scenario(partitions)
 
     until results.empty?
       offsets, error = results.pop
-      errors << [error, offsets] if error
+      errors << error if error
 
       offsets.each do |partition_offsets|
-        assert(
-          partition_offsets[:offsets] == partition_offsets[:offsets].sort,
-          "partition #{partition_offsets[:partition]} acknowledgements were not ascending: " \
-          "#{partition_offsets[:offsets].inspect} (error: #{error.inspect})"
-        )
+        exit(1) unless partition_offsets[:offsets] == partition_offsets[:offsets].sort
 
         partition_offsets[:offsets].each do |offset|
           acknowledged << [partition_offsets[:partition], offset]
@@ -125,21 +112,11 @@ def run_scenario(partitions)
     break if errors.any? || acknowledged.size >= expected.size
   end
 
-  assert(
-    errors.empty?,
-    "broker rejected acknowledgements: #{errors.map { |error, offsets| "#{error.code} #{offsets.inspect}" }.join("; ")}"
-  )
-  assert(
-    acknowledged.sort == expected,
-    "expected acknowledgements for #{expected.inspect}, got #{acknowledged.sort.inspect}"
-  )
+  exit(1) unless errors.empty?
+  exit(1) unless acknowledged.sort == expected
 
   consumer.close
-
-  puts "#{partitions} partition(s): #{expected.size} records acknowledged, #{SLICES} commit_async calls per batch"
 end
 
 run_scenario(1)
 run_scenario(2)
-
-puts "share consumer async acknowledgement merge OK"

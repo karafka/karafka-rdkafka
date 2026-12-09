@@ -20,13 +20,10 @@
 require "rdkafka"
 require "securerandom"
 
-$stdout.sync = true
-
 BOOTSTRAP = "localhost:9092"
 TOPIC = "it-consumer-close-error-#{SecureRandom.hex(6)}"
 WAIT_MS = 30_000
 
-failures = []
 close_errors = []
 
 Rdkafka::Config.error_callback = lambda do |error|
@@ -63,18 +60,13 @@ begin
 
   begin
     consumer.close
-  rescue => e
-    failures << "failed: #close raised #{e.class}: #{e.message}"
+  rescue
+    exit(1)
   end
 
-  failures << "failed: consumer is not closed" unless consumer.closed?
-
-  if close_errors.size == 1
-    error = close_errors.first
-    failures << "failed: expected destroy, got #{error.code}" unless error.code == :destroy
-  else
-    failures << "failed: expected 1 close error, got #{close_errors.size}"
-  end
+  exit(1) unless consumer.closed?
+  exit(1) unless close_errors.size == 1
+  exit(1) unless close_errors.first.code == :destroy
 ensure
   consumer&.close
 end
@@ -88,15 +80,9 @@ begin
   wait_for_assignment(consumer)
   consumer.close
 
-  failures << "clean: expected no close error, got #{close_errors.map(&:to_s)}" unless close_errors.empty?
+  exit(1) unless close_errors.empty?
 ensure
   consumer&.close
 end
 
-if failures.empty?
-  puts "OK"
-  exit(0)
-else
-  failures.each { |failure| warn "FAIL: #{failure}" }
-  exit(1)
-end
+exit(0)

@@ -16,8 +16,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 BOOTSTRAP = "localhost:9092"
 DURATION = 3
 
@@ -41,10 +39,6 @@ ensure
   producer.close
 end
 
-if calls.zero?
-  warn "FAIL: no statistics were delivered in #{DURATION} s"
-  exit(1)
-end
+exit(1) if calls.zero?
 
-puts "PASS: the process survived clearing the statistics callback during #{calls} deliveries"
 exit(0)

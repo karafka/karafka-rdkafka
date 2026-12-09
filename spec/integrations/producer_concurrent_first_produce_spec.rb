@@ -23,8 +23,6 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/native_call_counter"
 
-$stdout.sync = true
-
 THREADS = 16
 TOPICS = Array.new(20) { "it-concurrent-first-produce-#{SecureRandom.uuid}" }
 CLOSE_TIMEOUT = 10
@@ -57,34 +55,15 @@ end
 THREADS.times { start << true }
 threads.each(&:join)
 
-unless errors.empty?
-  error = errors.pop
-  warn "FAIL: #{errors.size + 1} produce errors, first: #{error.class}: #{error.message}"
-  exit!(1)
-end
+exit!(1) unless errors.empty?
 
 counts = TOPICS.map { |topic_name| NativeCallCounter.count(:rd_kafka_topic_new, topic_name) }
 
-unless counts.all?(1)
-  warn "FAIL: expected one topic handle per topic, got #{counts.inspect}"
-  exit!(1)
-end
-
-puts "One topic handle per topic for #{TOPICS.size} topics and #{THREADS} threads"
+exit!(1) unless counts.all?(1)
 
 closer = Thread.new { producer.close }
 
-unless closer.join(CLOSE_TIMEOUT)
-  warn "FAIL: close did not finish in #{CLOSE_TIMEOUT} s"
-  exit!(1)
-end
+exit!(1) unless closer.join(CLOSE_TIMEOUT)
+exit(1) unless NativeCallCounter.balanced?(:rd_kafka_topic_new, :rd_kafka_topic_destroy)
 
-unless NativeCallCounter.balanced?(:rd_kafka_topic_new, :rd_kafka_topic_destroy)
-  created = NativeCallCounter.count(:rd_kafka_topic_new)
-  destroyed = NativeCallCounter.count(:rd_kafka_topic_destroy)
-  warn "FAIL: close destroyed #{destroyed} of #{created} topic handles"
-  exit(1)
-end
-
-puts "PASS: one topic handle per topic, all destroyed by close"
 exit(0)

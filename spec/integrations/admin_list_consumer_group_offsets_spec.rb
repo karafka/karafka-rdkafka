@@ -16,8 +16,6 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/list_consumer_group_offsets_settled"
 
-$stdout.sync = true
-
 PARTITIONS = 2
 MESSAGES_PER_PARTITION = 10
 COMMITTED = { 0 => 4, 1 => 7 }.freeze

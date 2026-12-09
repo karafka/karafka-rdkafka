@@ -28,14 +28,9 @@ require_relative "support/mock_cluster"
 require "securerandom"
 require "rdkafka"
 
-$stdout.sync = true
-
 # The fast path exists only where a GVL keeps one Ruby thread running at a time. Elsewhere
 # `#with_inner` is `#slow_with_inner`, `@owner` is never set, and there is nothing here to watch.
-unless RUBY_ENGINE == "ruby"
-  puts "PASS: skipped, the single-owner fast path is MRI-only"
-  exit(0)
-end
+exit(0) unless RUBY_ENGINE == "ruby"
 
 MESSAGES = 500
 TIMEOUT = 30
@@ -43,9 +38,7 @@ TOPIC = "it-consumer-single-owner-fibers"
 FAILURES = []
 
 def check(name)
-  failed = yield != true
-  FAILURES << name if failed
-  puts "#{failed ? "FAIL" : "PASS"}: #{name}"
+  FAILURES << name unless yield == true
 end
 
 def now
@@ -204,10 +197,6 @@ MockCluster.run do |cluster|
   consumer.close
 end
 
-unless FAILURES.empty?
-  warn "FAIL: #{FAILURES.size} check(s) failed: #{FAILURES.join(", ")}"
-  exit(1)
-end
+exit(1) unless FAILURES.empty?
 
-puts "PASS: the single-owner fast path stays balanced across fibers"
 exit(0)

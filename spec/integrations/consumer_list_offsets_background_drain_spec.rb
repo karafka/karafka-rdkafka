@@ -25,15 +25,11 @@
 require "rdkafka"
 require "securerandom"
 
-$stdout.sync = true
-
 BOOTSTRAP = "localhost:9092"
 TOPIC = "it-list-offsets-bg-#{SecureRandom.hex(6)}"
 MESSAGES = 3
 WAIT_MS = 30_000
 DEADLINE_S = 60
-
-failures = []
 
 admin = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).admin
 admin.create_topic(TOPIC, 1, 1).wait(max_wait_timeout_ms: WAIT_MS)
@@ -54,7 +50,7 @@ def build_config(extra = {})
 end
 
 # Runs the batched query on the given consumer and returns the resolved latest offset of
-# partition 0. Any error (including a wait timeout) is captured by the caller.
+# partition 0. Any error (including a wait timeout) fails the scenario.
 def query_latest(consumer)
   report = consumer.list_offsets(
     { TOPIC => [{ partition: 0, offset: :latest }] }
@@ -69,20 +65,12 @@ end
 begin
   consumer = build_config.consumer
 
-  offset = query_latest(consumer)
-  if offset != MESSAGES
-    failures << "never-polled consumer: expected latest offset #{MESSAGES}, got #{offset.inspect}"
-  end
+  exit(1) unless query_latest(consumer) == MESSAGES
 
   # The public #lag path must work undrained as well.
   tpl = Rdkafka::Consumer::TopicPartitionList.new
   tpl.add_topic_and_partitions_with_offsets(TOPIC, 0 => 1)
-  lag = consumer.lag(tpl, WAIT_MS)
-  if lag != { TOPIC => { 0 => MESSAGES - 1 } }
-    failures << "never-polled consumer: expected lag #{MESSAGES - 1}, got #{lag.inspect}"
-  end
-rescue => e
-  failures << "never-polled consumer: #{e.class}: #{e.message}"
+  exit(1) unless consumer.lag(tpl, WAIT_MS) == { TOPIC => { 0 => MESSAGES - 1 } }
 ensure
   consumer&.close
 end
@@ -111,11 +99,7 @@ begin
   deadline = Time.now + DEADLINE_S
   consumer.poll(250) while holder[:result] == :not_run && Time.now < deadline
 
-  if holder[:result] != MESSAGES
-    failures << "rebalance callback: expected latest offset #{MESSAGES}, got #{holder[:result].inspect}"
-  end
-rescue => e
-  failures << "rebalance callback: #{e.class}: #{e.message}"
+  exit(1) unless holder[:result] == MESSAGES
 ensure
   consumer&.close
 end
@@ -141,11 +125,7 @@ begin
   deadline = Time.now + DEADLINE_S
   consumer.poll(250) while holder[:result] == :not_run && Time.now < deadline
 
-  if holder[:result] != MESSAGES
-    failures << "statistics callback: expected latest offset #{MESSAGES}, got #{holder[:result].inspect}"
-  end
-rescue => e
-  failures << "statistics callback: #{e.class}: #{e.message}"
+  exit(1) unless holder[:result] == MESSAGES
 ensure
   Rdkafka::Config.statistics_callback = nil
   consumer&.close
@@ -168,23 +148,11 @@ begin
     end
   end
 
-  results = Array.new(3) { query_latest(consumer) }
-
-  if results != [MESSAGES] * 3
-    failures << "concurrent thread: expected #{[MESSAGES] * 3}, got #{results.inspect}"
-  end
-rescue => e
-  failures << "concurrent thread: #{e.class}: #{e.message}"
+  exit(1) unless Array.new(3) { query_latest(consumer) } == [MESSAGES] * 3
 ensure
   polling = false
   poller&.join
   consumer&.close
 end
 
-if failures.empty?
-  puts "PASS: list_offsets resolved without polling, from rebalance and statistics callbacks, and from a concurrent thread"
-  exit(0)
-else
-  failures.each { |failure| warn "FAIL: #{failure}" }
-  exit(1)
-end
+exit(0)

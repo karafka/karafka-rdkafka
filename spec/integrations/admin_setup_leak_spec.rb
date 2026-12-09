@@ -21,8 +21,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 ITERATIONS = 10_000
 
 admin = Rdkafka::Config.new("bootstrap.servers": "localhost:9092").admin
@@ -40,13 +38,6 @@ end
 after = registry.size
 admin.close
 
-growth = after - before
-puts "DescribeConfigsHandle registry growth after #{ITERATIONS} rejected calls: #{growth}"
+exit(1) if after - before > 100
 
-if growth > 100
-  warn "FAIL: registry grew by #{growth} over #{ITERATIONS} rejected describe_configs calls - handles leak"
-  exit(1)
-end
-
-puts "PASS: rejected admin calls did not orphan handles in the registry"
 exit(0)

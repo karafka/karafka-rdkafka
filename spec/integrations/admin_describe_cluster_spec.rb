@@ -16,8 +16,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 admin = Rdkafka::Config.new("bootstrap.servers": "localhost:9092").admin
 
 begin

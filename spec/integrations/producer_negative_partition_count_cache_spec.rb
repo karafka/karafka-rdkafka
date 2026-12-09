@@ -20,8 +20,6 @@
 require "rdkafka"
 require "securerandom"
 
-$stdout.sync = true
-
 MISSING_TOPIC = "negative-partition-count-probe-#{SecureRandom.hex(6)}"
 
 # Start from a clean process-wide cache so the assertion is unambiguous.
@@ -29,7 +27,7 @@ Rdkafka::Producer.partition_count_cache = Rdkafka::Producer::PartitionCountCache
 
 producer = Rdkafka::Config.new("bootstrap.servers": "localhost:9092").producer
 
-count = producer.partition_count(MISSING_TOPIC)
+producer.partition_count(MISSING_TOPIC)
 cached = Rdkafka::Producer.partition_count_cache.to_h[MISSING_TOPIC]
 
 producer.close
@@ -38,10 +36,6 @@ producer.close
 # behavior (a broker that raises unknown_topic_or_part yields RD_KAFKA_PARTITION_UA; one that
 # auto-creates or returns empty metadata yields a real count) - either way it must be cached so a
 # partition_key produce does not re-query on every message.
-if cached.nil?
-  warn "FAIL: the lookup for a missing topic was not cached - a metadata RPC would run on every produce"
-  exit(1)
-end
+exit(1) if cached.nil?
 
-puts "PASS: missing topic lookup cached as #{cached[1]} (count returned: #{count}), no per-message metadata RPC"
 exit(0)

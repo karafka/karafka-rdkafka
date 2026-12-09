@@ -19,8 +19,6 @@
 
 require "rdkafka"
 
-$stdout.sync = true
-
 CLOSE_TIMEOUT = 10
 
 refreshes = 0
