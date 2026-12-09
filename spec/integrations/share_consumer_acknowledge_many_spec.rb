@@ -17,6 +17,7 @@
 require "rdkafka"
 require "securerandom"
 require_relative "support/share_group"
+require_relative "support/wait_for_topic"
 
 BOOTSTRAP = "127.0.0.1:9092"
 TOPIC = "share-ack-many-#{SecureRandom.hex(6)}"
@@ -25,6 +26,7 @@ MESSAGES = 12
 
 admin = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).admin
 admin.create_topic(TOPIC, 2, 1).wait(max_wait_timeout_ms: 15_000)
+WaitForTopic.wait_for_topic(admin, TOPIC, partitions: 2)
 ShareGroup.start_from_earliest(admin, GROUP)
 admin.close
 

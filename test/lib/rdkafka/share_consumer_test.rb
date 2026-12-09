@@ -227,8 +227,7 @@ describe Rdkafka::ShareConsumer do
 
     %i[topic partition offset].each do |missing|
       it "raises ArgumentError for an entry without ##{missing}" do
-        # Not a Struct: its Enumerable#partition would answer `#partition`
-        entry = Data.define(*(%i[topic partition offset] - [missing])).new("topic", 0)
+        entry = stub("entry", **{ topic: "topic", partition: 0, offset: 1 }.except(missing))
 
         error = assert_raises(ArgumentError) do
           share_consumer.acknowledge_many([subject[0], entry])
@@ -442,6 +441,7 @@ describe Rdkafka::ShareConsumer do
     end
 
     context "when acknowledging a poll batch with #acknowledge_many" do
+      let(:topic) { TestTopics.create(partitions: 1) }
       let(:share_consumer) do
         rdkafka_share_consumer_config(
           "group.id": group_id,
@@ -451,10 +451,7 @@ describe Rdkafka::ShareConsumer do
 
       before do
         reset_share_group_to_earliest
-        # One partition, so the first batch is not split across partitions
-        10.times
-          .map { |i| producer.produce(topic: topic, payload: "payload-#{i}", partition: 0) }
-          .each { |handle| handle.wait(max_wait_timeout_ms: 15_000) }
+        produce_and_wait(10, "payload")
         share_consumer.subscribe(topic)
       end
 
