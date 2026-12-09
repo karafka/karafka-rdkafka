@@ -417,6 +417,69 @@ describe Rdkafka::ShareConsumer do
       assert_kind_of(Time, messages.first.timestamp)
     end
 
+    context "when acknowledging a poll batch with #acknowledge_many" do
+      let(:share_consumer) do
+        rdkafka_share_consumer_config(
+          "group.id": group_id,
+          "share.acknowledgement.mode": "explicit"
+        ).share_consumer
+      end
+
+      before do
+        reset_share_group_to_earliest
+        # One partition, so the first batch is not split across partitions
+        10.times
+          .map { |i| producer.produce(topic: topic, payload: "payload-#{i}", partition: 0) }
+          .each { |handle| handle.wait(max_wait_timeout_ms: 15_000) }
+        share_consumer.subscribe(topic)
+      end
+
+      def first_batch
+        30.times do
+          batch = share_consumer.poll(1_000)
+          return batch unless batch.empty?
+        end
+
+        []
+      end
+
+      it "acknowledges every record of the batch" do
+        batch = first_batch
+
+        assert_operator(batch.size, :>=, 3)
+        assert_nil(share_consumer.acknowledge_many(batch.reverse))
+
+        results = share_consumer.commit_sync
+
+        results.to_h.values.flatten.each do |partition|
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, partition.err)
+        end
+
+        assert_kind_of(Array, share_consumer.poll(500))
+      end
+
+      it "keeps the records before a failed one acknowledged and leaves the rest" do
+        batch = first_batch
+
+        assert_operator(batch.size, :>=, 3)
+
+        never_delivered = stub("never delivered", topic: topic, partition: 0, offset: 1_000)
+
+        error = assert_raises(Rdkafka::RdkafkaError) do
+          share_consumer.acknowledge_many([batch[0], never_delivered, batch[1]])
+        end
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE, error.rdkafka_response)
+        assert_match(%r{Error acknowledging #{topic}/0@1000}, error.message)
+
+        unacknowledged = assert_raises(Rdkafka::RdkafkaError) { share_consumer.poll(500) }
+        assert_match(/#{batch.size - 1} records from previous poll have not been acknowledged/, unacknowledged.message)
+
+        share_consumer.acknowledge_many(batch.drop(1), :release)
+
+        assert_kind_of(Array, share_consumer.poll(500))
+      end
+    end
+
     context "when a message fails to build" do
       before do
         reset_share_group_to_earliest
