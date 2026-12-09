@@ -18,15 +18,28 @@
 require "rdkafka"
 require "securerandom"
 require "stringio"
+require_relative "support/assert"
 
 TOPIC = "deprecated-partitions-count-names-#{SecureRandom.hex(6)}"
 
 # Enabled so a `deprecate_constant` warning on the old constants would show
 Warning[:deprecated] = true
 
-exit(1) unless defined?(Rdkafka::Producer::PartitionsCountCache) == "constant"
-exit(1) unless defined?(Rdkafka::Defaults::PARTITIONS_COUNT_CACHE_TTL_MS) == "constant"
-exit(1) unless defined?(Rdkafka::Defaults::PARTITIONS_COUNT_CACHE_STALE_BACKOFF_MS) == "constant"
+assert_equal(
+  "constant",
+  defined?(Rdkafka::Producer::PartitionsCountCache),
+  "Producer::PartitionsCountCache defined"
+)
+assert_equal(
+  "constant",
+  defined?(Rdkafka::Defaults::PARTITIONS_COUNT_CACHE_TTL_MS),
+  "Defaults::PARTITIONS_COUNT_CACHE_TTL_MS defined"
+)
+assert_equal(
+  "constant",
+  defined?(Rdkafka::Defaults::PARTITIONS_COUNT_CACHE_STALE_BACKOFF_MS),
+  "Defaults::PARTITIONS_COUNT_CACHE_STALE_BACKOFF_MS defined"
+)
 
 stderr = $stderr
 $stderr = StringIO.new
@@ -43,13 +56,24 @@ ensure
   $stderr = stderr
 end
 
-exit(1) unless cache.instance_of?(Rdkafka::Producer::PartitionCountCache)
-exit(1) unless cache.ttl_ms == Rdkafka::Defaults::PARTITION_COUNT_CACHE_TTL_MS
-exit(1) unless installed.equal?(cache)
-exit(1) unless Rdkafka::Producer.partition_count_cache.equal?(cache)
-exit(1) unless stale_backoff_ms == Rdkafka::Defaults::PARTITION_COUNT_CACHE_STALE_BACKOFF_MS
-exit(1) unless warnings.scan("DEPRECATION WARNING").size == 2
-exit(1) if warnings.include?("constant ")
+assert_equal(Rdkafka::Producer::PartitionCountCache, cache.class, "PartitionsCountCache.new class")
+assert_equal(Rdkafka::Defaults::PARTITION_COUNT_CACHE_TTL_MS, cache.ttl_ms, "cache ttl_ms")
+assert(
+  installed.equal?(cache),
+  "partitions_count_cache returns the installed cache (got: #{installed.inspect})"
+)
+assert(
+  Rdkafka::Producer.partition_count_cache.equal?(cache),
+  "partition_count_cache returns the cache installed with partitions_count_cache= " \
+  "(got: #{Rdkafka::Producer.partition_count_cache.inspect})"
+)
+assert_equal(
+  Rdkafka::Defaults::PARTITION_COUNT_CACHE_STALE_BACKOFF_MS,
+  stale_backoff_ms,
+  "PARTITIONS_COUNT_CACHE_STALE_BACKOFF_MS value"
+)
+assert_equal(2, warnings.scan("DEPRECATION WARNING").size, "deprecation warnings count\n#{warnings}")
+assert(!warnings.include?("constant "), "no deprecated constant warning\n#{warnings}")
 
 statistics = Queue.new
 Rdkafka::Config.statistics_callback = ->(stats) { statistics << stats }
@@ -93,9 +117,15 @@ begin
     $stderr = stderr
   end
 
-  exit(1) unless stats&.dig("topics", TOPIC)
-  exit(1) unless cache.to_h.dig(TOPIC, 1) == 3
-  exit(1) if hot_path_warnings.include?("deprecated")
+  assert(
+    stats&.dig("topics", TOPIC),
+    "statistics for #{TOPIC} within 10s (topics: #{stats&.fetch("topics", {})&.keys})"
+  )
+  assert_equal(3, cache.to_h.dig(TOPIC, 1), "partition count cached for #{TOPIC} (cache: #{cache.to_h})")
+  assert(
+    !hot_path_warnings.include?("deprecated"),
+    "no deprecation warning on produce and statistics\n#{hot_path_warnings}"
+  )
 ensure
   Rdkafka::Config.statistics_callback = nil
   producer.close

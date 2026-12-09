@@ -20,6 +20,7 @@
 # - 0: the error had the message details and the released record was delivered again
 # - 1: an error without the details, or the record was not delivered again
 
+require_relative "support/assert"
 require_relative "support/mock_cluster"
 require_relative "support/corrupted_record_batch"
 require "securerandom"
@@ -71,12 +72,14 @@ MockCluster.run do |cluster|
 
     error = wait_for_build_error(consumer)
 
-    exit(1) unless error&.details == details
+    assert_equal(details, error&.details, "first build error details (error: #{error.inspect})")
 
     consumer.acknowledge(Record.new(**error.details), :release)
     consumer.commit_sync
 
-    exit(1) unless wait_for_build_error(consumer)&.details == details
+    redelivered = wait_for_build_error(consumer)
+
+    assert_equal(details, redelivered&.details, "build error details after release (error: #{redelivered.inspect})")
   ensure
     consumer.close
   end

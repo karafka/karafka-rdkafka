@@ -16,6 +16,7 @@
 # - 1: otherwise
 
 require "rdkafka"
+require_relative "support/assert"
 
 CLOSE_TIMEOUT = 15
 ROUNDS = 20
@@ -47,9 +48,16 @@ ROUNDS.times do |round|
 
   closer = Thread.new { consumer.close }
 
-  exit(1) if closer.join(CLOSE_TIMEOUT).nil?
-  exit(1) unless poller.join(CLOSE_TIMEOUT)&.value == :closed
-  exit(1) unless consumer.closed?
+  assert(!closer.join(CLOSE_TIMEOUT).nil?, "round #{round}: close did not return within #{CLOSE_TIMEOUT}s")
+
+  joined = poller.join(CLOSE_TIMEOUT)
+
+  assert(
+    joined&.value == :closed,
+    "round #{round}: poller did not end with ClosedConsumerError " \
+    "(#{joined ? "value: #{joined.value.inspect}" : "still running after #{CLOSE_TIMEOUT}s"})"
+  )
+  assert(consumer.closed?, "round #{round}: consumer not closed after close returned")
 end
 
 # JRuby may not end a thread killed inside a blocking native call, so this part runs on MRI only,
@@ -71,10 +79,13 @@ ROUNDS.times do |round|
   sleep(0.05)
   poller.kill
 
-  exit(1) if poller.join(CLOSE_TIMEOUT).nil?
+  assert(!poller.join(CLOSE_TIMEOUT).nil?, "killed round #{round}: poller still running #{CLOSE_TIMEOUT}s after kill")
 
   closer = Thread.new { consumer.close }
 
-  exit(1) if closer.join(CLOSE_TIMEOUT).nil?
-  exit(1) unless consumer.closed?
+  assert(
+    !closer.join(CLOSE_TIMEOUT).nil?,
+    "killed round #{round}: close did not return within #{CLOSE_TIMEOUT}s after the poller was killed"
+  )
+  assert(consumer.closed?, "killed round #{round}: consumer not closed after close returned")
 end

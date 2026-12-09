@@ -22,6 +22,7 @@
 # - 0: all methods gave the error with the message details, also after seeking back
 # - 1: an error without the details, or the message was not read again
 
+require_relative "support/assert"
 require_relative "support/mock_cluster"
 require_relative "support/corrupted_record_batch"
 require "securerandom"
@@ -92,11 +93,14 @@ MockCluster.run do |cluster|
     [:poll, :poll_nb, :poll_nb_each, :poll_batch, :poll_batch_nb].each do |poll_method|
       error = wait_for_build_error(consumer, poll_method)
 
-      exit(1) unless error&.details == details
+      assert(error, "#{poll_method}: build error within #{TIMEOUT}s")
+      assert_equal(details, error.details, "#{poll_method}: build error details (error: #{error.inspect})")
 
       consumer.seek_by(error.details[:topic], error.details[:partition], error.details[:offset])
 
-      exit(1) unless wait_for_build_error(consumer, poll_method)&.details == details
+      again = wait_for_build_error(consumer, poll_method)
+      assert(again, "#{poll_method}: build error again within #{TIMEOUT}s after seeking back")
+      assert_equal(details, again.details, "#{poll_method}: build error details after seeking back")
 
       consumer.seek_by(TOPIC, PARTITION, offset)
     end

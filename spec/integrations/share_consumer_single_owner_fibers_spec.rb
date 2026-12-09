@@ -16,6 +16,7 @@
 # - 1: otherwise
 
 require "rdkafka"
+require_relative "support/assert"
 
 CLOSE_TIMEOUT = 15
 ROUNDS = 1_000
@@ -38,17 +39,17 @@ suspended.each(&:resume)
 
 closer = Thread.new { consumer.close }
 
-exit(1) unless closer.join(1).nil?
+assert(closer.join(1).nil?, "close returned while both fibers were suspended inside a call")
 
 suspended[0].resume
 
-exit(1) unless closer.join(0.5).nil?
-exit(1) if consumer.closed?
+assert(closer.join(0.5).nil?, "close returned while one fiber was still suspended inside a call")
+assert(!consumer.closed?, "consumer closed while one fiber was still suspended inside a call")
 
 suspended[1].resume
 
-exit(1) if closer.join(CLOSE_TIMEOUT).nil?
-exit(1) unless consumer.closed?
+assert(!closer.join(CLOSE_TIMEOUT).nil?, "close did not return within #{CLOSE_TIMEOUT}s after both fibers left")
+assert(consumer.closed?, "consumer not closed after close returned")
 
 consumer = share_consumer("share-single-owner-fibers-polling")
 
@@ -78,9 +79,12 @@ ROUNDS.times do |round|
   Thread.pass
 end
 
-exit(1) if closer.join(CLOSE_TIMEOUT).nil?
+assert(
+  !closer.join(CLOSE_TIMEOUT).nil?,
+  "close of the polled consumer did not return within #{CLOSE_TIMEOUT}s (fiber results: #{results.inspect})"
+)
 
 polling.each_with_index { |fiber, index| results[index] = fiber.resume while fiber.alive? }
 
-exit(1) unless results == %i[closed closed]
-exit(1) unless consumer.closed?
+assert_equal(%i[closed closed], results, "polling fiber results after close")
+assert(consumer.closed?, "polled consumer not closed after close returned")
