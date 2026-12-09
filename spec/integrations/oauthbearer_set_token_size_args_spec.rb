@@ -33,8 +33,6 @@ producer = Rdkafka::Config.new(
   "sasl.mechanisms": "OAUTHBEARER"
 ).producer
 
-failures = []
-
 begin
   ITERATIONS.times do |i|
     response = producer.oauthbearer_set_token(
@@ -44,7 +42,7 @@ begin
       extensions: i.even? ? nil : { "foo" => "bar" }
     )
 
-    failures << i unless response.zero?
+    exit(1) unless response.zero?
   end
 ensure
   producer.close
@@ -53,16 +51,14 @@ end
 native_client = Rdkafka::Bindings.rd_kafka_new(:rd_kafka_producer, nil, nil, 0)
 
 begin
-  ITERATIONS.times do |i|
+  ITERATIONS.times do
     error_buffer = FFI::MemoryPointer.from_string(" " * 256)
     response = Rdkafka::Bindings.rd_kafka_oauthbearer_set_token(
       native_client, "token", (Time.now.to_i + 900) * 1000, "kafka-cluster", nil, 0, error_buffer, ERROR_SIZE
     )
     error = error_buffer.read_string
 
-    next if response == Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE && error == EXPECTED_ERROR
-
-    failures << i
+    exit(1) unless response == Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE && error == EXPECTED_ERROR
   end
 ensure
   Rdkafka::Bindings.rd_kafka_destroy(native_client)
@@ -81,23 +77,17 @@ end
 native_client = Rdkafka::Bindings.rd_kafka_new(:rd_kafka_producer, native_config, nil, 0)
 
 begin
-  ITERATIONS.times do |i|
+  ITERATIONS.times do
     error_buffer = FFI::MemoryPointer.from_string(" " * 256)
     response = Rdkafka::Bindings.rd_kafka_oauthbearer_set_token(
       native_client, "token", (Time.now.to_i + 900) * 1000, "kafka-cluster", nil, EXTENSION_SIZE, error_buffer, 256
     )
     error = error_buffer.read_string
 
-    next if Rdkafka::RdkafkaError.new(response).code == :invalid_arg && error == EXPECTED_EXTENSION_ERROR
-
-    failures << i
-  rescue RangeError
-    failures << i
+    exit(1) unless Rdkafka::RdkafkaError.new(response).code == :invalid_arg && error == EXPECTED_EXTENSION_ERROR
   end
 ensure
   Rdkafka::Bindings.rd_kafka_destroy(native_client)
 end
-
-exit(1) unless failures.empty?
 
 exit(0)

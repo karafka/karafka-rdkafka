@@ -21,12 +21,9 @@ require "rdkafka"
 # `#with_inner` is `#slow_with_inner`, `@owner` is never set, and there is nothing here to watch.
 exit(0) unless RUBY_ENGINE == "ruby"
 
+# A failed check can leave an operation in flight, which the `at_exit` close would wait for, so
+# failures exit with `exit!`
 CLOSE_TIMEOUT = 15
-FAILURES = []
-
-def check(name)
-  FAILURES << name unless yield == true
-end
 
 def native_kafka_of(client)
   client.instance_variable_get(:@native_kafka)
@@ -54,15 +51,15 @@ native_kafka = native_kafka_of(consumer)
 consumer.poll(1)
 owner = counters(native_kafka)[0]
 
-check("the polling thread owns the handle") { owner.equal?(Thread.current) }
+exit!(1) unless owner.equal?(Thread.current)
 
 200.times { consumer.poll(1) }
 
 owner, owner_operations, operations_in_progress = counters(native_kafka)
 
-check("the owner does not change") { owner.equal?(Thread.current) }
-check("no fast-path operation is left in flight") { owner_operations.zero? }
-check("no locked operation is left in flight") { operations_in_progress.zero? }
+exit!(1) unless owner.equal?(Thread.current)
+exit!(1) unless owner_operations.zero?
+exit!(1) unless operations_in_progress.zero?
 
 # Closed explicitly: a consumer left for the GC is closed by its finalizer, which cannot take the
 # access mutex, so the native handle would never be destroyed and the process would crash at exit
@@ -77,7 +74,7 @@ native_kafka = native_kafka_of(consumer)
 
 consumer.poll(1)
 
-check("the polling thread owns the handle") { counters(native_kafka)[0].equal?(Thread.current) }
+exit!(1) unless counters(native_kafka)[0].equal?(Thread.current)
 
 started = Queue.new
 closed_after = nil
@@ -93,13 +90,9 @@ native_kafka.with_inner do
   sleep 3
 end
 
-check("close waits for a fast-path operation that outlasts the old 2s cap") do
-  !closer.join(CLOSE_TIMEOUT).nil?
-end
-check("close does not proceed while the operation is in flight") do
-  !closed_after.nil? && closed_after >= 2
-end
-check("close succeeds with the owner still alive") { consumer.closed? }
+exit!(1) if closer.join(CLOSE_TIMEOUT).nil?
+exit!(1) if closed_after.nil? || closed_after < 2
+exit!(1) unless consumer.closed?
 
 # 2b. Closing waits for a locked operation started from another thread
 consumer = config("fast-path-locked-op").consumer
@@ -120,11 +113,11 @@ end
 started.pop
 closer = Thread.new { consumer.close }
 
-check("close waits for an operation on another thread") { closer.join(1).nil? }
+exit!(1) unless closer.join(1).nil?
 
 done << true
 
-check("close returns once it is done") { !closer.join(CLOSE_TIMEOUT).nil? }
+exit!(1) if closer.join(CLOSE_TIMEOUT).nil?
 poller.join
 
 # 2c. Every fiber of the owner thread shares the fast path, so a fiber suspended inside an
@@ -138,11 +131,12 @@ fiber.resume
 
 closer = Thread.new { consumer.close }
 
-check("close waits for a fiber suspended inside an operation") { closer.join(1).nil? }
+exit!(1) unless closer.join(1).nil?
 
 fiber.resume
 
-check("close returns once the fiber finishes") { !closer.join(CLOSE_TIMEOUT).nil? }
+exit!(1) if closer.join(CLOSE_TIMEOUT).nil?
+
 # 3. Closing after the thread that was polling is killed mid-poll
 20.times do |i|
   consumer = config("fast-path-killed-#{i}").consumer
@@ -157,13 +151,8 @@ check("close returns once the fiber finishes") { !closer.join(CLOSE_TIMEOUT).nil
   poller.join
 
   closer = Thread.new { consumer.close }
-  if closer.join(CLOSE_TIMEOUT).nil?
-    check("close returns after the poller is killed (round #{i})") { false }
-    break
-  end
+  exit!(1) if closer.join(CLOSE_TIMEOUT).nil?
 end
-
-check("close returns after the polling thread is killed mid-poll") { true }
 
 # 4. A consumer used from a thread other than the one that created it still closes
 consumer = config("fast-path-other-thread").consumer
@@ -174,12 +163,9 @@ user = Thread.new do
 end
 owner = user.value
 
-check("the thread that used the handle owns it") { owner.equal?(user) && !owner.equal?(creator) }
-check("close returns when called from another thread") do
-  closer = Thread.new { consumer.close }
-  !closer.join(CLOSE_TIMEOUT).nil?
-end
+exit!(1) unless owner.equal?(user) && !owner.equal?(creator)
 
-exit(1) unless FAILURES.empty?
+closer = Thread.new { consumer.close }
+exit!(1) if closer.join(CLOSE_TIMEOUT).nil?
 
 exit(0)

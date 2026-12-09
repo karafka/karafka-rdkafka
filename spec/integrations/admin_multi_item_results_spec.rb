@@ -93,57 +93,46 @@ def acl_binding(topic, filter: false)
   filter ? Bindings.rd_kafka_AclBindingFilter_new(*args) : Bindings.rd_kafka_AclBinding_new(*args)
 end
 
-failures = []
-check = lambda do |label, actual, expected|
-  failures << label unless actual == expected
-end
-
 topics = Array.new(2) { "it-multi-item-#{SecureRandom.hex(6)}" }
 groups = Array.new(2) { "it-multi-item-#{SecureRandom.hex(6)}" }
 
-new_topics = topics.map do |topic|
-  Bindings.rd_kafka_NewTopic_new(FFI::MemoryPointer.from_string(topic), 1, 1, FFI::MemoryPointer.new(256), 256)
-end
-dispatch(native_kafka, Rdkafka::Admin::CreateTopicHandle, Bindings::RD_KAFKA_ADMIN_OP_CREATETOPICS, new_topics) do |*args|
-  Bindings.rd_kafka_CreateTopics(*args)
-end
-new_topics.each { |topic| Bindings.rd_kafka_NewTopic_destroy(topic) }
-check.call("CreateTopics result names", captured[:create_topic_results_from_array], topics)
+begin
+  new_topics = topics.map do |topic|
+    Bindings.rd_kafka_NewTopic_new(FFI::MemoryPointer.from_string(topic), 1, 1, FFI::MemoryPointer.new(256), 256)
+  end
+  dispatch(native_kafka, Rdkafka::Admin::CreateTopicHandle, Bindings::RD_KAFKA_ADMIN_OP_CREATETOPICS, new_topics) do |*args|
+    Bindings.rd_kafka_CreateTopics(*args)
+  end
+  new_topics.each { |topic| Bindings.rd_kafka_NewTopic_destroy(topic) }
+  exit(1) unless captured[:create_topic_results_from_array] == topics
 
-delete_groups = groups.map { |group| Bindings.rd_kafka_DeleteGroup_new(FFI::MemoryPointer.from_string(group)) }
-dispatch(native_kafka, Rdkafka::Admin::DeleteGroupsHandle, Bindings::RD_KAFKA_ADMIN_OP_DELETEGROUPS, delete_groups) do |*args|
-  Bindings.rd_kafka_DeleteGroups(*args)
-end
-delete_groups.each { |group| Bindings.rd_kafka_DeleteGroup_destroy(group) }
-check.call("DeleteGroups result names", captured[:create_group_results_from_array], groups)
+  delete_groups = groups.map { |group| Bindings.rd_kafka_DeleteGroup_new(FFI::MemoryPointer.from_string(group)) }
+  dispatch(native_kafka, Rdkafka::Admin::DeleteGroupsHandle, Bindings::RD_KAFKA_ADMIN_OP_DELETEGROUPS, delete_groups) do |*args|
+    Bindings.rd_kafka_DeleteGroups(*args)
+  end
+  delete_groups.each { |group| Bindings.rd_kafka_DeleteGroup_destroy(group) }
+  exit(1) unless captured[:create_group_results_from_array] == groups
 
-bindings = topics.map { |topic| acl_binding(topic) }
-dispatch(native_kafka, Rdkafka::Admin::CreateAclHandle, Bindings::RD_KAFKA_ADMIN_OP_CREATEACLS, bindings) do |*args|
-  Bindings.rd_kafka_CreateAcls(*args)
-end
-bindings.each { |binding| Bindings.rd_kafka_AclBinding_destroy(binding) }
-check.call(
-  "CreateAcls result errors",
-  captured[:create_acl_results_from_array],
-  [Bindings::RD_KAFKA_RESP_ERR_NO_ERROR] * 2
-)
+  bindings = topics.map { |topic| acl_binding(topic) }
+  dispatch(native_kafka, Rdkafka::Admin::CreateAclHandle, Bindings::RD_KAFKA_ADMIN_OP_CREATEACLS, bindings) do |*args|
+    Bindings.rd_kafka_CreateAcls(*args)
+  end
+  bindings.each { |binding| Bindings.rd_kafka_AclBinding_destroy(binding) }
+  exit(1) unless captured[:create_acl_results_from_array] == [Bindings::RD_KAFKA_RESP_ERR_NO_ERROR] * 2
 
-filters = topics.map { |topic| acl_binding(topic, filter: true) }
-dispatch(native_kafka, Rdkafka::Admin::DeleteAclHandle, Bindings::RD_KAFKA_ADMIN_OP_DELETEACLS, filters) do |*args|
-  Bindings.rd_kafka_DeleteAcls(*args)
+  filters = topics.map { |topic| acl_binding(topic, filter: true) }
+  dispatch(native_kafka, Rdkafka::Admin::DeleteAclHandle, Bindings::RD_KAFKA_ADMIN_OP_DELETEACLS, filters) do |*args|
+    Bindings.rd_kafka_DeleteAcls(*args)
+  end
+  filters.each { |filter| Bindings.rd_kafka_AclBinding_destroy(filter) }
+  exit(1) unless captured[:delete_acl_results_from_array] == [1, 1]
+ensure
+  topics.each do |topic|
+    admin.delete_topic(topic).wait(max_wait_timeout_ms: 15_000)
+  rescue Rdkafka::RdkafkaError
+    nil
+  end
+  admin.close
 end
-filters.each { |filter| Bindings.rd_kafka_AclBinding_destroy(filter) }
-check.call(
-  "DeleteAcls matches per filter",
-  captured[:delete_acl_results_from_array],
-  [1, 1]
-)
 
-topics.each do |topic|
-  admin.delete_topic(topic).wait(max_wait_timeout_ms: 15_000)
-rescue Rdkafka::RdkafkaError
-  nil
-end
-admin.close
-
-exit(failures.empty? ? 0 : 1)
+exit(0)

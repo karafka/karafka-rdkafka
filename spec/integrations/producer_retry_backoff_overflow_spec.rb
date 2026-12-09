@@ -30,8 +30,6 @@ RETRY_BACKOFF_MS = 10
 RETRY_BACKOFF_MAX_MS = 100
 FIRST_CAPPED_RETRY = 5
 
-failures = []
-
 MockCluster.run do |cluster|
   cluster.create_topic(TOPIC, 1)
 
@@ -52,27 +50,19 @@ MockCluster.run do |cluster|
     .produce(topic: TOPIC, payload: "payload", partition: 0)
     .wait(max_wait_timeout_ms: 60_000)
 
-  failures << report.error if report.error
+  exit(1) if report.error
 
   timestamps = cluster.request_timestamps(:produce)
 
-  if timestamps.size == FAILED_ATTEMPTS + 1
-    timestamps.each_cons(2).with_index(1) do |(previous, current), retry_number|
-      next if retry_number < FIRST_CAPPED_RETRY
+  exit(1) unless timestamps.size == FAILED_ATTEMPTS + 1
 
-      next if (current - previous) / 1_000.0 >= RETRY_BACKOFF_MAX_MS
+  timestamps.each_cons(2).with_index(1) do |(previous, current), retry_number|
+    next if retry_number < FIRST_CAPPED_RETRY
 
-      failures << retry_number
-    end
-  else
-    failures << timestamps.size
+    exit(1) if (current - previous) / 1_000.0 < RETRY_BACKOFF_MAX_MS
   end
-rescue => e
-  failures << e
 ensure
   producer&.close
 end
-
-exit(1) unless failures.empty?
 
 exit(0)

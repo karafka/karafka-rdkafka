@@ -32,14 +32,11 @@ require "rdkafka"
 # `#with_inner` is `#slow_with_inner`, `@owner` is never set, and there is nothing here to watch.
 exit(0) unless RUBY_ENGINE == "ruby"
 
+# A failed check can leave a fiber inside an operation, which the `at_exit` close would wait for,
+# so failures exit with `exit!`
 MESSAGES = 500
 TIMEOUT = 30
 TOPIC = "it-consumer-single-owner-fibers"
-FAILURES = []
-
-def check(name)
-  FAILURES << name unless yield == true
-end
 
 def now
   Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -78,20 +75,20 @@ fibers = [:a, :b].map do |name|
 end
 fibers.each(&:resume)
 
-check("both fibers are counted at once") { owner_operations(native_kafka) == 2 }
-check("each fiber sees its own operation") { seen.map(&:first).sort == [:a, :b] }
+exit!(1) unless owner_operations(native_kafka) == 2
+exit!(1) unless seen.map(&:first).sort == [:a, :b]
 
 fibers[0].resume
 
-check("one fiber finishing leaves the other counted") { owner_operations(native_kafka) == 1 }
+exit!(1) unless owner_operations(native_kafka) == 1
 
 fibers[1].resume
 
-check("both finishing drains the counter") { owner_operations(native_kafka).zero? }
+exit!(1) unless owner_operations(native_kafka).zero?
 
 consumer.close
 
-check("close works after interleaved fibers") { consumer.closed? }
+exit!(1) unless consumer.closed?
 
 # 2. A fiber suspended inside an operation while another thread closes
 consumer = config("fibers-stranded").consumer
@@ -101,18 +98,17 @@ native_kafka.with_inner { |inner| inner }
 fiber = Fiber.new { native_kafka.with_inner { Fiber.yield } }
 fiber.resume
 
-check("the fiber holds an operation") { owner_operations(native_kafka) == 1 }
+exit!(1) unless owner_operations(native_kafka) == 1
 
 began = now
 closer = Thread.new { consumer.close }
 
-check("close waits for the suspended fiber") { closer.join(1).nil? }
+exit!(1) unless closer.join(1).nil?
 
 fiber.resume
-finished = !closer.join(TIMEOUT).nil?
 
-check("close returns once the fiber finishes") { finished }
-check("close did not wait for a timeout, only for the fiber") { now - began < TIMEOUT / 2 }
+exit!(1) if closer.join(TIMEOUT).nil?
+exit!(1) unless now - began < TIMEOUT / 2
 
 # 3. Real messages consumed from fibers
 MockCluster.run do |cluster|
@@ -156,13 +152,13 @@ MockCluster.run do |cluster|
     break if counts.sum >= MESSAGES
   end
 
-  check("both fibers received messages") { counts.min.positive? }
-  check("every message arrived") { counts.sum >= MESSAGES }
-  check("the counter drains after the fibers") { owner_operations(native_kafka).zero? }
+  exit!(1) unless counts.min.positive?
+  exit!(1) unless counts.sum >= MESSAGES
+  exit!(1) unless owner_operations(native_kafka).zero?
 
   closer = Thread.new { consumer.close }
 
-  check("close returns with the fibers finished") { !closer.join(TIMEOUT).nil? }
+  exit!(1) if closer.join(TIMEOUT).nil?
 
   # 3b. An `Enumerator`, which is a fiber, driving the poll loop
   consumer = cluster.config(
@@ -191,12 +187,10 @@ MockCluster.run do |cluster|
   received = 0
   messages.each { |message| received += 1 if message }
 
-  check("the enumerator received every message") { received >= MESSAGES }
-  check("the counter drains after the enumerator") { owner_operations(native_kafka).zero? }
+  exit!(1) unless received >= MESSAGES
+  exit!(1) unless owner_operations(native_kafka).zero?
 
   consumer.close
 end
-
-exit(1) unless FAILURES.empty?
 
 exit(0)
