@@ -145,6 +145,40 @@ describe Rdkafka::Admin do
       end
     end
 
+    context "when the admin is garbage collected with a request never resolved" do
+      before { Rdkafka::Bindings.stubs(:rd_kafka_CreateTopics) }
+
+      it "fails its handle with destroy" do
+        finalizer = nil
+        ObjectSpace.stubs(:define_finalizer).with do |object, callable|
+          finalizer = callable if object.is_a?(described_class)
+          true
+        end
+
+        handle = admin.create_topic(topic_name, 1, 1)
+        finalizer.call(admin.object_id)
+
+        error = assert_raises(Rdkafka::RdkafkaError) { handle.wait(max_wait_timeout_ms: wait_ms) }
+        assert_equal(:destroy, error.code)
+      end
+    end
+
+    context "when the close in the GC finalizer leaves the native client open" do
+      let(:native_kafka) { stub("native_kafka", closed?: false, close: nil) }
+
+      it "keeps the handles" do
+        handle = Rdkafka::Admin::ListOffsetsHandle.new
+        handle[:pending] = true
+        Rdkafka::Admin::ListOffsetsHandle.register(handle)
+
+        described_class.finalizer(native_kafka, [handle], Mutex.new).call
+
+        assert_predicate(handle, :pending?)
+      ensure
+        Rdkafka::Admin::ListOffsetsHandle.remove(handle.to_ptr.address)
+      end
+    end
+
     context "when an operation was resolved but not waited for" do
       it "keeps its result" do
         handle = admin.describe_cluster
