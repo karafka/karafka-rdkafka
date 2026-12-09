@@ -225,6 +225,18 @@ describe Rdkafka::ShareConsumer do
       assert_nil(share_consumer.acknowledge_many([]))
     end
 
+    it "raises ArgumentError naming the index of an entry that is not a message" do
+      build_error = Rdkafka::RdkafkaError.new(
+        Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE,
+        details: { topic: "topic", partition: 0, offset: 1 }
+      )
+
+      error = assert_raises(ArgumentError) do
+        share_consumer.acknowledge_many([subject[0], build_error, subject[1]])
+      end
+      assert_match(/Entry 1 is not a message to acknowledge \(Rdkafka::RdkafkaError\)/, error.message)
+    end
+
     it "raises ClosedConsumerError when the share consumer is closed" do
       share_consumer.close
 
@@ -475,6 +487,28 @@ describe Rdkafka::ShareConsumer do
         assert_match(/#{batch.size - 1} records from previous poll have not been acknowledged/, unacknowledged.message)
 
         share_consumer.acknowledge_many(batch.drop(1), :release)
+
+        assert_kind_of(Array, share_consumer.poll(500))
+      end
+
+      it "acknowledges no record of a batch that holds an error entry" do
+        batch = first_batch
+
+        assert_operator(batch.size, :>=, 3)
+
+        build_error = Rdkafka::RdkafkaError.new(
+          Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE,
+          details: { topic: topic, partition: 0, offset: 1_000 }
+        )
+
+        assert_raises(ArgumentError) do
+          share_consumer.acknowledge_many([batch[0], build_error, *batch.drop(1)])
+        end
+
+        unacknowledged = assert_raises(Rdkafka::RdkafkaError) { share_consumer.poll(500) }
+        assert_match(/#{batch.size} records from previous poll have not been acknowledged/, unacknowledged.message)
+
+        share_consumer.acknowledge_many(batch, :release)
 
         assert_kind_of(Array, share_consumer.poll(500))
       end

@@ -384,15 +384,26 @@ module Rdkafka
     # after it are not acknowledged.
     #
     # @param messages [Array<ShareConsumer::Message, #topic, #partition, #offset>] the messages to
-    #   acknowledge, accepted in the same forms as by {#acknowledge}
+    #   acknowledge, accepted in the same forms as by {#acknowledge}. An error entry returned by
+    #   {#poll} for a message that failed to build is not accepted: acknowledge it on its own first,
+    #   with {#acknowledge} and an object built from its `details`, and leave it out
     # @param type [Symbol] `:accept`, `:release` or `:reject`, as for {#acknowledge}
     # @return [nil]
-    # @raise [ArgumentError] For an unknown acknowledge type, before any message is acknowledged
+    # @raise [ArgumentError] For an unknown acknowledge type, or an entry that does not respond to
+    #   `#topic`, `#partition` and `#offset` (such as an error entry), before any message is
+    #   acknowledged
     # @raise [RdkafkaError] For the first message that cannot be acknowledged, with the same
     #   error {#acknowledge} raises for it
     def acknowledge_many(messages, type = :accept)
       ack_type = ACKNOWLEDGE_TYPES.fetch(type) do
         raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"
+      end
+
+      messages.each_with_index do |message, index|
+        next if message.is_a?(Message)
+        next if message.respond_to?(:topic) && message.respond_to?(:partition) && message.respond_to?(:offset)
+
+        raise ArgumentError, "Entry #{index} is not a message to acknowledge (#{message.class})"
       end
 
       with_native(__method__) do |native|
