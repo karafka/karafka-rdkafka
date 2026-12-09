@@ -199,6 +199,39 @@ describe Rdkafka::ShareConsumer do
     end
   end
 
+  describe "#acknowledge_many" do
+    subject do
+      [
+        stub("first record", topic: "topic", partition: 0, offset: 0),
+        stub("second record", topic: "topic", partition: 1, offset: 5)
+      ]
+    end
+
+    it "raises ArgumentError for an unknown acknowledge type" do
+      error = assert_raises(ArgumentError) do
+        share_consumer.acknowledge_many(subject, :nack)
+      end
+      assert_match(/Unknown acknowledge type/, error.message)
+    end
+
+    it "raises RdkafkaError naming the first record that was never delivered" do
+      error = assert_raises(Rdkafka::RdkafkaError) do
+        share_consumer.acknowledge_many(subject)
+      end
+      assert_match(%r{Error acknowledging topic/0@0}, error.message)
+    end
+
+    it "returns nil for no records" do
+      assert_nil(share_consumer.acknowledge_many([]))
+    end
+
+    it "raises ClosedConsumerError when the share consumer is closed" do
+      share_consumer.close
+
+      assert_raises(Rdkafka::ClosedConsumerError) { share_consumer.acknowledge_many(subject) }
+    end
+  end
+
   describe "#commit_sync and #commit_async" do
     it "allows committing when there is nothing to commit" do
       share_consumer.commit_async

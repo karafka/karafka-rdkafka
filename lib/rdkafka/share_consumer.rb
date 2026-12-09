@@ -376,6 +376,47 @@ module Rdkafka
       nil
     end
 
+    # Acknowledges many messages delivered by {#poll} with one acknowledge type, as one call
+    # instead of one {#acknowledge} per message.
+    #
+    # The messages are acknowledged in the given order. It stops at the first message that cannot
+    # be acknowledged and raises its error: the messages before it stay acknowledged, the ones
+    # after it are not acknowledged.
+    #
+    # @param messages [Array<ShareConsumer::Message, #topic, #partition, #offset>] the messages to
+    #   acknowledge, accepted in the same forms as by {#acknowledge}
+    # @param type [Symbol] `:accept`, `:release` or `:reject`, as for {#acknowledge}
+    # @return [nil]
+    # @raise [ArgumentError] For an unknown acknowledge type, before any message is acknowledged
+    # @raise [RdkafkaError] For the first message that cannot be acknowledged, with the same
+    #   error {#acknowledge} raises for it
+    def acknowledge_many(messages, type = :accept)
+      ack_type = ACKNOWLEDGE_TYPES.fetch(type) do
+        raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"
+      end
+
+      with_native(__method__) do |native|
+        messages.each do |message|
+          response = Rdkafka::Bindings.rd_kafka_share_acknowledge_offset(
+            native,
+            message.topic,
+            message.partition,
+            message.offset,
+            ack_type
+          )
+
+          next if response == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
+
+          Rdkafka::RdkafkaError.validate!(
+            response,
+            "Error acknowledging #{message.topic}/#{message.partition}@#{message.offset}"
+          )
+        end
+      end
+
+      nil
+    end
+
     # Sends all pending acknowledgements to the broker and waits for the responses.
     #
     # @param timeout_ms [Integer] Maximum time to wait for the broker replies
