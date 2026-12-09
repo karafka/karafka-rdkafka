@@ -1,7 +1,7 @@
 # Rdkafka Changelog
 
 ## 0.32.4 (Unreleased)
-- **[Feature]** Add `ShareConsumer#acknowledge_many(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first record that fails and raises; earlier records stay acknowledged. Acknowledge error entries from `#poll` on their own first.
+- **[Feature]** Add `ShareConsumer#acknowledge_many(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
 - [Enhancement] Bump the bundled OpenSSL to `3.5.10` (LTS) for its security fixes. Ported from rdkafka-ruby (#1141).
 - [Enhancement] Build the bundled zstd with `-O3` in the glibc precompiled gems for faster zstd compression and decompression. Ported from rdkafka-ruby (#1147).
 - [Enhancement] Lower the per-message cost of consuming from a single thread, below its pre-`0.32.0` cost. Producers, admin and Rubies without a GVL are unchanged.
