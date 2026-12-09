@@ -94,8 +94,9 @@ exit(1) unless cgrp_stat["cgrp"].key?("state")
 # Filtered: statistics.unassigned.include=false (karafka-rdkafka patch). Empirically the
 # share fetch path bypasses the regular per-partition stats bookkeeping entirely, so the
 # topics section carries no partition entries for share consumers in either mode and the
-# filter patch needs no share-consumer special-casing. Share-group instrumentation has to be built from cgrp, per-message delivery counts
-# and the acknowledgement commit callback until librdkafka exposes share stats.
+# filter patch needs no share-consumer special-casing. Share-group instrumentation has to be
+# built from cgrp, per-message delivery counts and the acknowledgement commit callback until
+# librdkafka exposes share stats.
 filtered_stats, filtered_consumed = collect_share_stats(TOPIC, { "statistics.unassigned.include": false })
 
 exit(1) unless filtered_stats.size >= 2

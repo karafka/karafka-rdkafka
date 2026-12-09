@@ -181,14 +181,10 @@ end
 
 leaked_counts = tally("leaked")
 
-# musl's dlclose is a no-op, so librdkafka cannot be unmapped there
 exit(0) if leaked_counts[:unmap_unavailable] == RUNS
 
-# Leaked native handles that do not crash on the unmap mean this environment does not reproduce
-# the hazard, so the managed result would prove nothing
 exit(0) unless leaked_counts[:crashed] == RUNS
 
-# A managed child that did not survive the unmap means live clients reach the shutdown sweep again
 exit(1) unless tally("managed").except(:survived).empty?
 
 exit(0)

@@ -23,6 +23,9 @@
 # Exit codes:
 # - 0: every check passed, or the engine has no fast path to check
 # - 1: a check failed
+#
+# A failed check exits with `exit!`: a fiber can still be inside an operation, which the `at_exit`
+# close would wait for.
 
 require_relative "support/mock_cluster"
 require "securerandom"
@@ -32,8 +35,6 @@ require "rdkafka"
 # `#with_inner` is `#slow_with_inner`, `@owner` is never set, and there is nothing here to watch.
 exit(0) unless RUBY_ENGINE == "ruby"
 
-# A failed check can leave a fiber inside an operation, which the `at_exit` close would wait for,
-# so failures exit with `exit!`
 MESSAGES = 500
 TIMEOUT = 30
 TOPIC = "it-consumer-single-owner-fibers"

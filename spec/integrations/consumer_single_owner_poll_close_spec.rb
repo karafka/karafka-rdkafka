@@ -14,6 +14,9 @@
 # Exit codes:
 # - 0: every check passed, or the engine has no fast path to check
 # - 1: a check failed
+#
+# A failed check exits with `exit!`: an operation can still be in flight, which the `at_exit` close
+# would wait for.
 
 require "rdkafka"
 
@@ -21,8 +24,6 @@ require "rdkafka"
 # `#with_inner` is `#slow_with_inner`, `@owner` is never set, and there is nothing here to watch.
 exit(0) unless RUBY_ENGINE == "ruby"
 
-# A failed check can leave an operation in flight, which the `at_exit` close would wait for, so
-# failures exit with `exit!`
 CLOSE_TIMEOUT = 15
 
 def native_kafka_of(client)
