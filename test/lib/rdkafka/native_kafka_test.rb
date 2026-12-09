@@ -861,30 +861,6 @@ describe Rdkafka::NativeKafka, "#close from a context that cannot block" do
   # trap handler and therefore a GC finalizer
   before { skip "Depends on MRI's trap-context blocking restriction" if defined?(JRUBY_VERSION) }
 
-  # Runs the block from a `USR1` trap handler and returns its error class, or `:ok` when it raised
-  # nothing
-  def in_trap_context
-    result = nil
-    previous = trap("USR1") do
-      result = begin
-        yield
-        :ok
-      rescue => error
-        error.class
-      end
-    end
-    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
-
-    Process.kill("USR1", Process.pid)
-    sleep(0.01) until result || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-
-    refute_nil(result, "the trap handler did not run")
-
-    result
-  ensure
-    trap("USR1", previous)
-  end
-
   it "destroys the handle, which is impossible with a mutex in a trap context" do
     # Built here, not in the handler: a trap context cannot start the threads the handle needs
     client

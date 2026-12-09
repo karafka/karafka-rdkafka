@@ -1152,30 +1152,6 @@ describe Rdkafka::ShareConsumer do
   describe "#close from a signal trap handler" do
     before { skip "Depends on MRI's trap-context blocking restriction" if defined?(JRUBY_VERSION) }
 
-    # Runs the block from a `USR1` trap handler and returns its error class, or `:ok` when it raised
-    # nothing
-    def in_trap_context
-      result = nil
-      previous = trap("USR1") do
-        result = begin
-          yield
-          :ok
-        rescue => error
-          error.class
-        end
-      end
-      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
-
-      Process.kill("USR1", Process.pid)
-      sleep(0.01) until result || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-
-      refute_nil(result, "the trap handler did not run")
-
-      result
-    ensure
-      trap("USR1", previous)
-    end
-
     it "raises and leaves the handle alone while an owner call is in flight" do
       share_consumer.subscription
 
