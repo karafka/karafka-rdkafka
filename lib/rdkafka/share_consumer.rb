@@ -399,11 +399,13 @@ module Rdkafka
         raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"
       end
 
-      messages.each_with_index do |message, index|
-        next if message.is_a?(Message)
-        next if message.respond_to?(:topic) && message.respond_to?(:partition) && message.respond_to?(:offset)
+      invalid = messages.index do |message|
+        !(message.is_a?(Message) ||
+          (message.respond_to?(:topic) && message.respond_to?(:partition) && message.respond_to?(:offset)))
+      end
 
-        raise ArgumentError, "Entry #{index} is not a message to acknowledge (#{message.class})"
+      if invalid
+        raise ArgumentError, "Entry #{invalid} is not a message to acknowledge (#{messages[invalid].class})"
       end
 
       with_native(__method__) do |native|
