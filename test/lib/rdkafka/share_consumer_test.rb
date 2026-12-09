@@ -225,6 +225,18 @@ describe Rdkafka::ShareConsumer do
       assert_nil(share_consumer.acknowledge_many([]))
     end
 
+    %i[topic partition offset].each do |missing|
+      it "raises ArgumentError for an entry without ##{missing}" do
+        # Not a Struct: its Enumerable#partition would answer `#partition`
+        entry = Data.define(*(%i[topic partition offset] - [missing])).new("topic", 0)
+
+        error = assert_raises(ArgumentError) do
+          share_consumer.acknowledge_many([subject[0], entry])
+        end
+        assert_match(/Entry 1 is not a message to acknowledge/, error.message)
+      end
+    end
+
     it "raises ArgumentError naming the index of an entry that is not a message" do
       build_error = Rdkafka::RdkafkaError.new(
         Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE,
