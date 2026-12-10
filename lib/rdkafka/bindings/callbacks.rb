@@ -55,18 +55,7 @@ module Rdkafka
           Rdkafka::Producer.partition_count_cache.set(topic_name, partition_count)
         end
 
-        # Record which client's callback is running on this thread, so a ShareConsumer#close issued
-        # from inside it can be rejected instead of waiting for the call it is below. Restored in
-        # the ensure so a nested callback (a poll of another handle from this callback) is handled.
-        key = Rdkafka::Config::CALLBACK_CLIENT_KEY
-        previous = Thread.current[key]
-        Thread.current[key] = stats["name"]
-
-        begin
-          statistics_callback.call(stats)
-        ensure
-          Thread.current[key] = previous
-        end
+        Rdkafka::Config.with_callback_client(stats["name"]) { statistics_callback.call(stats) }
       end
 
       # Return 0 so librdkafka frees the json string
@@ -131,18 +120,7 @@ module Rdkafka
 
         error.set_backtrace(caller)
 
-        # Mark the thread with this client's name for the callback's duration, so a
-        # ShareConsumer#close issued from inside it is rejected instead of hanging (the error
-        # callback fires inside the client's own poll). See {Rdkafka::Config::CALLBACK_CLIENT_KEY}.
-        key = Rdkafka::Config::CALLBACK_CLIENT_KEY
-        previous = Thread.current[key]
-        Thread.current[key] = instance_name
-
-        begin
-          error_callback.call(error)
-        ensure
-          Thread.current[key] = previous
-        end
+        Rdkafka::Config.with_callback_client(instance_name) { error_callback.call(error) }
       end
     end
 
@@ -179,18 +157,7 @@ module Rdkafka
         # ShareConsumer#name.
         Rdkafka::Config.opaques[opaque_ptr.to_i]&.capture_client_name(client_name)
 
-        # Mark the thread with this client's name for the callback's duration, so a
-        # ShareConsumer#close issued from inside it is rejected instead of hanging (the refresh
-        # callback fires inside the client's own poll). See {Rdkafka::Config::CALLBACK_CLIENT_KEY}.
-        key = Rdkafka::Config::CALLBACK_CLIENT_KEY
-        previous = Thread.current[key]
-        Thread.current[key] = client_name
-
-        begin
-          refresh_callback.call(config, client_name)
-        ensure
-          Thread.current[key] = previous
-        end
+        Rdkafka::Config.with_callback_client(client_name) { refresh_callback.call(config, client_name) }
       end
     end
   end

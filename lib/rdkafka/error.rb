@@ -321,15 +321,10 @@ module Rdkafka
     end
   end
 
-  # Error class for closing a share consumer from a callback that runs inside one of its own
-  # calls. Such a close cannot wait for that call to finish, because the call is below it on the
-  # stack and only returns after the callback does.
-  class CloseInCallError < BaseError
+  # Error class for closing a share consumer from one of its own callbacks.
+  class CloseInCallbackError < BaseError
     def initialize
-      super(
-        "Cannot close the share consumer from a callback that runs inside one of its own calls. " \
-        "Return from the callback and close the consumer there."
-      )
+      super("Cannot close the share consumer from one of its own callbacks")
     end
   end
 

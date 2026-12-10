@@ -14,6 +14,24 @@ module Rdkafka
     # consumer's own callbacks, which cannot wait for the call it sits below on the stack.
     # @!visibility private
     CALLBACK_CLIENT_KEY = :rdkafka_callback_client_name
+
+    # Runs `block` with the callback marker ({CALLBACK_CLIENT_KEY}) set to `client_name`, restoring
+    # the previous value afterwards. The share consumer's callbacks wrap their user call in this so
+    # that a {Rdkafka::ShareConsumer#close} issued from inside one of them can be rejected instead
+    # of hanging. Restoring matters because a callback can poll another handle and fire that client's
+    # callback nested inside it.
+    # @param client_name [String, nil] the librdkafka client name whose callback is running
+    # @yield the callback body
+    # @return [Object] the block's return value
+    # @!visibility private
+    def self.with_callback_client(client_name)
+      previous = Thread.current[CALLBACK_CLIENT_KEY]
+      Thread.current[CALLBACK_CLIENT_KEY] = client_name
+      yield
+    ensure
+      Thread.current[CALLBACK_CLIENT_KEY] = previous
+    end
+
     # @!visibility private
     @@logger = Logger.new($stdout)
     # @!visibility private

@@ -1,20 +1,17 @@
 # frozen_string_literal: true
 
 # This integration test verifies that `ShareConsumer#close` called from a callback that fires inside
-# one of the consumer's own calls raises `Rdkafka::CloseInCallError` at once instead of hanging, and
+# one of the consumer's own calls raises `Rdkafka::CloseInCallbackError` at once instead of hanging, and
 # that the consumer can still be closed after the callback returns.
 #
 # Two callbacks are covered:
 # - the statistics callback, which fires while `events_poll` serves the local queue;
 # - the acknowledgement commit callback, which fires when a commit completes.
 #
-# Each part that drives a callback runs in a thread bounded by a timeout, so a regression that makes
-# `close` hang again exits with 1 instead of blocking the process until the CI job timeout.
-#
 # Requires a running Kafka broker with share groups enabled at 127.0.0.1:9092.
 #
 # Exit codes:
-# - 0: both callbacks raised `CloseInCallError`, left the consumer open, and it closed afterwards
+# - 0: both callbacks raised `CloseInCallbackError`, left the consumer open, and it closed afterwards
 # - 1: an assertion failed or a close hung
 
 require "rdkafka"
@@ -35,7 +32,7 @@ def within(timeout)
   thread = Thread.new { yield }
   return if thread.join(timeout)
 
-  fail_spec("timed out after #{timeout}s: a close hung instead of raising CloseInCallError", hard: true)
+  fail_spec("timed out after #{timeout}s: a close hung instead of raising CloseInCallbackError", hard: true)
 end
 
 # Close from the statistics callback.
@@ -65,7 +62,7 @@ end
 Rdkafka::Config.statistics_callback = nil
 
 assert(!stats_outcome.nil?, "statistics callback did not fire within #{POLL_TIMEOUT}s", hard: true)
-assert_equal(Rdkafka::CloseInCallError, stats_outcome, "close from the statistics callback", hard: true)
+assert_equal(Rdkafka::CloseInCallbackError, stats_outcome, "close from the statistics callback", hard: true)
 assert(!stats_consumer.closed?, "consumer must stay open after the rejected close", hard: true)
 
 # The same thread that served the callback can close once the callback has returned
@@ -121,10 +118,10 @@ within(POLL_TIMEOUT + 5) do
 end
 
 assert(!ack_outcome.nil?, "acknowledgement commit callback did not fire within #{POLL_TIMEOUT}s", hard: true)
-assert_equal(Rdkafka::CloseInCallError, ack_outcome, "close from the acknowledgement commit callback", hard: true)
+assert_equal(Rdkafka::CloseInCallbackError, ack_outcome, "close from the acknowledgement commit callback", hard: true)
 assert(!ack_consumer.closed?, "consumer must stay open after the rejected close", hard: true)
 
 ack_consumer.close
 assert(ack_consumer.closed?, "consumer must close after the callback returns", hard: true)
 
-puts "OK: close from the statistics and acknowledgement commit callbacks raised CloseInCallError"
+puts "OK: close from the statistics and acknowledgement commit callbacks raised CloseInCallbackError"

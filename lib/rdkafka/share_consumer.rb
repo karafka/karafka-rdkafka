@@ -28,7 +28,7 @@ module Rdkafka
   #   {#close} interaction is synchronized here. {#close} may be called from any thread and waits
   #   for in-flight calls to finish before tearing down. Calling it from a callback that runs inside
   #   one of the consumer's own calls - the statistics, error, OAuthBearer token refresh or
-  #   acknowledgement commit callback - raises {Rdkafka::CloseInCallError} instead, because that
+  #   acknowledgement commit callback - raises {Rdkafka::CloseInCallbackError} instead, because that
   #   call cannot finish while close waits for it.
   #
   # Preview limitations inherited from librdkafka worth knowing at this layer:
@@ -476,17 +476,11 @@ module Rdkafka
       FFI::Function.new(
         :void, [:pointer, :pointer, :int, :pointer]
       ) do |_share_ptr, list_ptr, err_code, _opaque|
-        key = Rdkafka::Config::CALLBACK_CLIENT_KEY
-        previous = Thread.current[key]
-        Thread.current[key] = name
-
-        begin
+        Rdkafka::Config.with_callback_client(name) do
           callback.call(
             partition_offsets_from_native(list_ptr),
             Rdkafka::RdkafkaError.build(err_code) || nil
           )
-        ensure
-          Thread.current[key] = previous
         end
       rescue Exception => err
         Rdkafka::Config.logger.error("Unhandled exception in acknowledgement commit callback: #{err.class} - #{err.message}")
@@ -568,7 +562,7 @@ module Rdkafka
     # librdkafka preview).
     #
     # @return [nil]
-    # @raise [Rdkafka::CloseInCallError] When called from a callback that runs inside one of the
+    # @raise [Rdkafka::CloseInCallbackError] When called from a callback that runs inside one of the
     #   consumer's own calls - the statistics, error, OAuthBearer token refresh or acknowledgement
     #   commit callback. That call is below close on the stack and cannot finish while close waits,
     #   so close fails fast and leaves the consumer open: close it after the callback returns.
@@ -599,17 +593,12 @@ module Rdkafka
     # `@closing` set so no new call starts.
     #
     # @return [nil]
-    # @raise [Rdkafka::CloseInCallError] When the calling thread is inside one of this consumer's
+    # @raise [Rdkafka::CloseInCallbackError] When the calling thread is inside one of this consumer's
     #   own callbacks (statistics, error, OAuthBearer token refresh or acknowledgement commit): the
     #   call it would wait for is below close on the stack and cannot drain.
     # @raise [RdkafkaError] When closing or destroying reported an error
     def close_native
-      # A close from a callback that fires inside one of this consumer's own calls cannot wait for
-      # that call: it is below close on the stack and only returns after the callback does. The
-      # callback records this consumer's name on the thread for its duration (see
-      # {Rdkafka::Config::CALLBACK_CLIENT_KEY}), so the check is free on the normal call path. Fail
-      # fast instead of hanging; a close from any other thread still waits below.
-      raise Rdkafka::CloseInCallError if Thread.current[Rdkafka::Config::CALLBACK_CLIENT_KEY] == @name
+      raise Rdkafka::CloseInCallbackError if Thread.current[Rdkafka::Config::CALLBACK_CLIENT_KEY] == @name
 
       # Wait for in-flight calls on other threads to finish using the handle. The wait releases
       # `@access_mutex`, so those calls can decrement the counter, while `@closing` keeps new
