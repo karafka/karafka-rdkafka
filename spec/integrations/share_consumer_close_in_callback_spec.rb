@@ -8,6 +8,9 @@
 # - the statistics callback, which fires while `events_poll` serves the local queue;
 # - the acknowledgement commit callback, which fires when a commit completes.
 #
+# Each part that drives a callback runs in a thread bounded by a timeout, so a regression that makes
+# `close` hang again exits with 1 instead of blocking the process until the CI job timeout.
+#
 # Requires a running Kafka broker with share groups enabled at 127.0.0.1:9092.
 #
 # Exit codes:
@@ -18,11 +21,22 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
 require_relative "support/share_group"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
 BOOTSTRAP = "127.0.0.1:9092"
 POLL_TIMEOUT = 20
+
+# Runs the block in a thread and fails the spec if it does not finish within `timeout` seconds. A
+# `close` that hangs (the bug this spec guards against) would otherwise block the process until the
+# CI job timeout with no exit code.
+def within(timeout)
+  thread = Thread.new { yield }
+  return if thread.join(timeout)
+
+  fail_spec("timed out after #{timeout}s: a close hung instead of raising CloseInCallError", hard: true)
+end
 
 # Close from the statistics callback.
 stats_consumer = Rdkafka::Config.new(
@@ -44,8 +58,10 @@ Rdkafka::Config.statistics_callback = lambda do |stats|
   end
 end
 
-stats_deadline = Time.now + POLL_TIMEOUT
-stats_consumer.events_poll(200) while stats_outcome.nil? && Time.now < stats_deadline
+within(POLL_TIMEOUT + 5) do
+  deadline = Time.now + POLL_TIMEOUT
+  stats_consumer.events_poll(200) while stats_outcome.nil? && Time.now < deadline
+end
 Rdkafka::Config.statistics_callback = nil
 
 assert(!stats_outcome.nil?, "statistics callback did not fire within #{POLL_TIMEOUT}s", hard: true)
@@ -61,6 +77,7 @@ topic = "share-close-in-callback-#{SecureRandom.hex(6)}"
 group = "share-close-in-callback-group-#{SecureRandom.hex(4)}"
 admin = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).admin
 admin.create_topic(topic, 1, 1).wait(max_wait_timeout_ms: 15_000)
+WaitForTopic.wait_for_topic(admin, topic, partitions: 1)
 ShareGroup.start_from_earliest(admin, group)
 admin.close
 
@@ -98,8 +115,10 @@ assert(!messages.empty?, "no records delivered to the ack-commit consumer", hard
 messages.each { |message| ack_consumer.acknowledge(message, :accept) }
 ack_consumer.commit_async
 
-ack_deadline = Time.now + POLL_TIMEOUT
-ack_consumer.poll(200) while ack_outcome.nil? && Time.now < ack_deadline
+within(POLL_TIMEOUT + 5) do
+  deadline = Time.now + POLL_TIMEOUT
+  ack_consumer.poll(200) while ack_outcome.nil? && Time.now < deadline
+end
 
 assert(!ack_outcome.nil?, "acknowledgement commit callback did not fire within #{POLL_TIMEOUT}s", hard: true)
 assert_equal(Rdkafka::CloseInCallError, ack_outcome, "close from the acknowledgement commit callback", hard: true)

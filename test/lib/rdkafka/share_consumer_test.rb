@@ -471,6 +471,44 @@ describe Rdkafka::ShareConsumer do
       consumer&.close unless consumer&.closed?
     end
 
+    it "lets the polling thread close after the error callback returns" do
+      consumer = rdkafka_share_consumer_config(
+        "bootstrap.servers": "127.0.0.1:1",
+        "statistics.interval.ms": 0
+      ).share_consumer
+      name = consumer.name
+      fired = false
+      outcome = nil
+
+      Rdkafka::Config.error_callback = lambda do |error|
+        fired = true if error.instance_name == name
+      end
+
+      # The same thread that served the error callback must be able to close once it has returned:
+      # the trampoline has to restore the marker, or a later close on this thread (for example after
+      # a transient broker disconnect fired the error callback) would be rejected.
+      poller = Thread.new do
+        100.times do
+          consumer.events_poll(100)
+          break if fired
+        end
+        begin
+          consumer.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      refute_nil(poller.join(20), "the polling thread must not hang")
+      assert(fired, "the error callback did not fire")
+      assert_equal(:closed, outcome, "the polling thread must be able to close after the error callback")
+    ensure
+      Rdkafka::Config.error_callback = nil
+      poller&.kill
+      consumer&.close unless consumer&.closed?
+    end
+
     it "marks the thread in the OAuthBearer token refresh callback so a close there is rejected" do
       marker_during = :unset
       client_name_during = nil
