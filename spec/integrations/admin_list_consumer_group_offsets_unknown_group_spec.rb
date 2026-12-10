@@ -17,6 +17,7 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
 require_relative "support/list_consumer_group_offsets_settled"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
@@ -29,6 +30,7 @@ admin = Rdkafka::Config.new("bootstrap.servers": "localhost:9092").admin
 
 begin
   admin.create_topic(topic_name, PARTITIONS, 1).wait(max_wait_timeout_ms: 15_000)
+  WaitForTopic.wait_for_topic(admin, topic_name, partitions: PARTITIONS)
 
   # Scenario 1: no partition list
   report = list_consumer_group_offsets_settled(admin, group_name)

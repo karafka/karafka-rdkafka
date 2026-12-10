@@ -22,6 +22,7 @@
 require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
+require_relative "support/wait_for_topic"
 
 WAIT_MS = 15_000
 
@@ -69,7 +70,7 @@ begin
   assert(!topic_exists?(admin, validated_topic), "validate_only create_topic created #{validated_topic}")
 
   admin.create_topic(topic_name, 1, 1, "cleanup.policy" => "compact").wait(max_wait_timeout_ms: WAIT_MS)
-  assert(wait_for_partition_count(admin, topic_name, 1), "#{topic_name} did not reach 1 partition within 10s")
+  WaitForTopic.wait_for_topic(admin, topic_name, partitions: 1)
 
   cleanup_policy = admin
     .describe_configs([{ resource_type: 2, resource_name: topic_name }])
