@@ -326,6 +326,43 @@ describe Rdkafka::ShareConsumer do
       assert_raises(Rdkafka::ClosedConsumerError) { share_consumer.commit_async }
       assert_raises(Rdkafka::ClosedConsumerError) { share_consumer.acknowledgement_commit_callback = nil }
     end
+
+    it "raises CloseInCallError instead of hanging when close runs inside the statistics callback" do
+      consumer = rdkafka_share_consumer_config("statistics.interval.ms": 100).share_consumer
+      name = consumer.name
+      outcome = nil
+
+      Rdkafka::Config.statistics_callback = lambda do |stats|
+        next if outcome || stats["name"] != name
+
+        begin
+          consumer.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      poller = Thread.new do
+        50.times do
+          break if outcome
+          consumer.events_poll(100)
+        end
+      end
+
+      refute_nil(poller.join(20), "close from the statistics callback must not hang")
+      assert_equal(Rdkafka::CloseInCallError, outcome)
+      assert_same(false, consumer.closed?, "the rejected close must leave the consumer open")
+
+      # A close from outside the callback still works
+      consumer.close
+
+      assert_same(true, consumer.closed?)
+    ensure
+      Rdkafka::Config.statistics_callback = nil
+      poller&.kill
+      consumer&.close unless consumer&.closed?
+    end
   end
 
   describe "consuming with a share group" do
@@ -472,6 +509,58 @@ describe Rdkafka::ShareConsumer do
         assert_empty(errors)
         assert_empty(unsorted)
         assert_equal(messages.map(&:offset).sort, acknowledged.sort)
+      end
+    end
+
+    context "when close runs inside the acknowledgement commit callback" do
+      let(:topic) { TestTopics.create(partitions: 1) }
+      let(:share_consumer) do
+        rdkafka_share_consumer_config(
+          "group.id": group_id,
+          "share.acknowledgement.mode": "explicit"
+        ).share_consumer
+      end
+
+      it "raises CloseInCallError instead of hanging and leaves the consumer open" do
+        reset_share_group_to_earliest
+        handles = 3.times.map { |i| producer.produce(topic: topic, payload: "payload-#{i}") }
+        handles.each { |handle| handle.wait(max_wait_timeout_ms: 15_000) }
+
+        outcome = nil
+        share_consumer.acknowledgement_commit_callback = lambda do |_offsets, _error|
+          next if outcome
+
+          begin
+            share_consumer.close
+            outcome = :closed
+          rescue => e
+            outcome = e.class
+          end
+        end
+        share_consumer.subscribe(topic)
+
+        messages = []
+        30.times do
+          messages = share_consumer.poll(1_000)
+          break unless messages.empty?
+        end
+
+        refute_empty(messages)
+
+        messages.each { |msg| share_consumer.acknowledge(msg, :accept) }
+        share_consumer.commit_async
+
+        # Serve the queue until the commit callback fires; it calls close from inside itself
+        50.times do
+          break if outcome
+          share_consumer.poll(200)
+        end
+
+        refute_nil(outcome, "the acknowledgement commit callback did not fire")
+        assert_equal(Rdkafka::CloseInCallError, outcome)
+        assert_same(false, share_consumer.closed?, "the rejected close must leave the consumer open")
+      ensure
+        share_consumer.close unless share_consumer.closed?
       end
     end
 
@@ -1015,32 +1104,44 @@ describe Rdkafka::ShareConsumer do
     end
 
     context "when the owner closes from inside its own call" do
-      it "waits as the full protocol does and leaves the handle alone" do
+      it "raises CloseInCallError when close runs inside the statistics callback on the owner thread" do
         consumer = share_consumer
-        started = Queue.new
-        owner = Thread.new do
-          consumer.subscription
-          consumer.send(:with_native, :subscription) do
-            started << true
+        name = consumer.name
+        outcome = nil
+
+        Rdkafka::Config.statistics_callback = lambda do |stats|
+          next if outcome || stats["name"] != name
+
+          begin
             consumer.close
+            outcome = :closed
+          rescue => e
+            outcome = e.class
           end
         end
-        started.pop
 
-        assert_nil(owner.join(0.5))
+        poller = Thread.new do
+          50.times do
+            break if outcome
+            consumer.events_poll(100)
+          end
+        end
+
+        refute_nil(poller.join(20), "close from the statistics callback must not hang")
+        assert_equal(Rdkafka::CloseInCallError, outcome)
         assert_same(false, consumer.closed?)
-
-        owner.kill
-        owner.join
 
         closer = Thread.new { consumer.close }
 
         refute_nil(closer.join(10))
         assert_same(true, consumer.closed?)
+      ensure
+        Rdkafka::Config.statistics_callback = nil
+        poller&.kill
+        consumer&.close unless consumer&.closed?
       end
     end
   end
-
   describe "#with_native off MRI" do
     it "takes the full protocol for every call and claims no owner" do
       skip "MRI has the single-owner fast path" if RUBY_ENGINE == "ruby"

@@ -55,7 +55,18 @@ module Rdkafka
           Rdkafka::Producer.partition_count_cache.set(topic_name, partition_count)
         end
 
-        statistics_callback.call(stats)
+        # Record which client's callback is running on this thread, so a ShareConsumer#close issued
+        # from inside it can be rejected instead of waiting for the call it is below. Restored in
+        # the ensure so a nested callback (a poll of another handle from this callback) is handled.
+        key = Rdkafka::Config::CALLBACK_CLIENT_KEY
+        previous = Thread.current[key]
+        Thread.current[key] = stats["name"]
+
+        begin
+          statistics_callback.call(stats)
+        ensure
+          Thread.current[key] = previous
+        end
       end
 
       # Return 0 so librdkafka frees the json string

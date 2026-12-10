@@ -6,6 +6,14 @@ module Rdkafka
   # configuration options is available on
   # https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md.
   class Config
+    # Thread-local key holding the librdkafka client name whose callback is currently running on
+    # the current thread: the statistics callback (set through {Config.statistics_callback=}) or a
+    # share consumer's acknowledgement commit callback. Both fire synchronously inside a call on
+    # the thread serving the handle's queue. {Rdkafka::ShareConsumer#close} reads it to reject a
+    # close issued from inside one of that consumer's own callbacks, which cannot wait for the call
+    # it sits below on the stack.
+    # @!visibility private
+    CALLBACK_CLIENT_KEY = :rdkafka_callback_client_name
     # @!visibility private
     @@logger = Logger.new($stdout)
     # @!visibility private
