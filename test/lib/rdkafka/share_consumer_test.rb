@@ -363,6 +363,135 @@ describe Rdkafka::ShareConsumer do
       poller&.kill
       consumer&.close unless consumer&.closed?
     end
+
+    it "lets the polling thread close after the statistics callback returns" do
+      consumer = rdkafka_share_consumer_config("statistics.interval.ms": 100).share_consumer
+      name = consumer.name
+      fired = false
+      outcome = nil
+
+      Rdkafka::Config.statistics_callback = lambda do |stats|
+        fired = true if stats["name"] == name
+      end
+
+      # The same thread that served the callback must be able to close once the callback has
+      # returned: the trampoline has to restore the marker, or this close would be rejected.
+      poller = Thread.new do
+        50.times do
+          consumer.events_poll(100)
+          break if fired
+        end
+        begin
+          consumer.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      refute_nil(poller.join(20), "the polling thread must not hang")
+      assert(fired, "the statistics callback did not fire")
+      assert_equal(:closed, outcome, "the polling thread must be able to close after the callback")
+    ensure
+      Rdkafka::Config.statistics_callback = nil
+      poller&.kill
+      consumer&.close unless consumer&.closed?
+    end
+
+    it "closes a different idle consumer from a callback (the client-name check)" do
+      a = rdkafka_share_consumer_config("statistics.interval.ms": 100).share_consumer
+      b = rdkafka_share_consumer_config("statistics.interval.ms": 100).share_consumer
+      a_name = a.name
+      outcome = nil
+
+      # a's statistics callback closes b, which is idle. The marker names a, so close_native must
+      # not reject b's close: only a close naming this very consumer is rejected.
+      Rdkafka::Config.statistics_callback = lambda do |stats|
+        next if outcome || stats["name"] != a_name
+
+        begin
+          b.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      poller = Thread.new do
+        50.times do
+          break if outcome
+          a.events_poll(100)
+        end
+      end
+
+      refute_nil(poller.join(20), "closing another consumer from a callback must not hang")
+      assert_equal(:closed, outcome, "closing a different consumer from a callback must succeed")
+      assert_same(true, b.closed?)
+    ensure
+      Rdkafka::Config.statistics_callback = nil
+      poller&.kill
+      a&.close unless a&.closed?
+      b&.close unless b&.closed?
+    end
+
+    it "raises CloseInCallError instead of hanging when close runs inside the error callback" do
+      # A dead bootstrap makes librdkafka raise connection errors on the polling thread, firing
+      # the error callback from inside events_poll.
+      consumer = rdkafka_share_consumer_config(
+        "bootstrap.servers": "127.0.0.1:1",
+        "statistics.interval.ms": 0
+      ).share_consumer
+      name = consumer.name
+      outcome = nil
+
+      Rdkafka::Config.error_callback = lambda do |error|
+        next if outcome || error.instance_name != name
+
+        begin
+          consumer.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      poller = Thread.new do
+        100.times do
+          break if outcome
+          consumer.events_poll(100)
+        end
+      end
+
+      refute_nil(poller.join(20), "close from the error callback must not hang")
+      assert_equal(Rdkafka::CloseInCallError, outcome)
+      assert_same(false, consumer.closed?, "the rejected close must leave the consumer open")
+    ensure
+      Rdkafka::Config.error_callback = nil
+      poller&.kill
+      consumer&.close unless consumer&.closed?
+    end
+
+    it "marks the thread in the OAuthBearer token refresh callback so a close there is rejected" do
+      marker_during = :unset
+      client_name_during = nil
+
+      Rdkafka::Config.oauthbearer_token_refresh_callback = lambda do |_config, client_name|
+        marker_during = Thread.current[Rdkafka::Config::CALLBACK_CLIENT_KEY]
+        client_name_during = client_name
+      end
+
+      # The refresh callback needs a SASL broker to fire for a real client, so drive the native
+      # trampoline directly with a raw client handle: it must mark the thread with that client's
+      # name for the callback's duration and restore it after, exactly as the statistics one does.
+      RdKafkaTestConsumer.with do |client_ptr|
+        Rdkafka::Bindings::OAuthbearerTokenRefreshCallback.call(client_ptr, "cfg", nil)
+      end
+
+      assert_equal(client_name_during, marker_during, "the refresh callback must mark the thread")
+      assert_nil(Thread.current[Rdkafka::Config::CALLBACK_CLIENT_KEY], "the marker must be restored")
+    ensure
+      Rdkafka::Config.oauthbearer_token_refresh_callback = nil
+    end
   end
 
   describe "consuming with a share group" do

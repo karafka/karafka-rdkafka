@@ -130,7 +130,19 @@ module Rdkafka
         end
 
         error.set_backtrace(caller)
-        error_callback.call(error)
+
+        # Mark the thread with this client's name for the callback's duration, so a
+        # ShareConsumer#close issued from inside it is rejected instead of hanging (the error
+        # callback fires inside the client's own poll). See {Rdkafka::Config::CALLBACK_CLIENT_KEY}.
+        key = Rdkafka::Config::CALLBACK_CLIENT_KEY
+        previous = Thread.current[key]
+        Thread.current[key] = instance_name
+
+        begin
+          error_callback.call(error)
+        ensure
+          Thread.current[key] = previous
+        end
       end
     end
 
@@ -167,7 +179,18 @@ module Rdkafka
         # ShareConsumer#name.
         Rdkafka::Config.opaques[opaque_ptr.to_i]&.capture_client_name(client_name)
 
-        refresh_callback.call(config, client_name)
+        # Mark the thread with this client's name for the callback's duration, so a
+        # ShareConsumer#close issued from inside it is rejected instead of hanging (the refresh
+        # callback fires inside the client's own poll). See {Rdkafka::Config::CALLBACK_CLIENT_KEY}.
+        key = Rdkafka::Config::CALLBACK_CLIENT_KEY
+        previous = Thread.current[key]
+        Thread.current[key] = client_name
+
+        begin
+          refresh_callback.call(config, client_name)
+        ensure
+          Thread.current[key] = previous
+        end
       end
     end
   end

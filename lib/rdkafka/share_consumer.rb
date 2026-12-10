@@ -27,8 +27,9 @@ module Rdkafka
   #   for records) and the native handle must never be used from a polling thread, so only the
   #   {#close} interaction is synchronized here. {#close} may be called from any thread and waits
   #   for in-flight calls to finish before tearing down. Calling it from a callback that runs inside
-  #   one of the consumer's own calls (the statistics or acknowledgement commit callback) raises
-  #   {Rdkafka::CloseInCallError} instead, because that call cannot finish while close waits for it.
+  #   one of the consumer's own calls - the statistics, error, OAuthBearer token refresh or
+  #   acknowledgement commit callback - raises {Rdkafka::CloseInCallError} instead, because that
+  #   call cannot finish while close waits for it.
   #
   # Preview limitations inherited from librdkafka worth knowing at this layer:
   # - `max.poll.records` (default 500) is a soft bound
@@ -568,9 +569,9 @@ module Rdkafka
     #
     # @return [nil]
     # @raise [Rdkafka::CloseInCallError] When called from a callback that runs inside one of the
-    #   consumer's own calls (the statistics or acknowledgement commit callback). That call is
-    #   below close on the stack and cannot finish while close waits, so close fails fast and
-    #   leaves the consumer open: close it after returning from the callback.
+    #   consumer's own calls - the statistics, error, OAuthBearer token refresh or acknowledgement
+    #   commit callback. That call is below close on the stack and cannot finish while close waits,
+    #   so close fails fast and leaves the consumer open: close it after the callback returns.
     # @raise [RdkafkaError] When closing or destroying reported an error. librdkafka leaves the
     #   instance intact in that case, so the consumer keeps its native handle and `close` can be
     #   retried.
@@ -599,8 +600,8 @@ module Rdkafka
     #
     # @return [nil]
     # @raise [Rdkafka::CloseInCallError] When the calling thread is inside one of this consumer's
-    #   own callbacks (statistics or acknowledgement commit): the call it would wait for is below
-    #   close on the stack and cannot drain.
+    #   own callbacks (statistics, error, OAuthBearer token refresh or acknowledgement commit): the
+    #   call it would wait for is below close on the stack and cannot drain.
     # @raise [RdkafkaError] When closing or destroying reported an error
     def close_native
       # A close from a callback that fires inside one of this consumer's own calls cannot wait for

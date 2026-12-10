@@ -79,8 +79,10 @@ module Rdkafka
       # wraps. A count left behind by a thread that has since died is dropped: a dead thread cannot
       # have an operation in flight any more.
       #
-      # An owner that waits from inside its own operation is not handled here: the caller rejects it
-      # before it gets here, because that operation is below it on the stack and cannot drain.
+      # An owner that closes from inside one of its own callbacks is not handled here: the caller
+      # rejects it before it gets here (the callback marks the thread; see
+      # {Rdkafka::Config::CALLBACK_CLIENT_KEY}), because that operation is below it on the stack and
+      # cannot drain.
       #
       # @param mutex [Mutex] the includer's access mutex, held by the caller
       # @param condition [ConditionVariable] waited on with `mutex` released
