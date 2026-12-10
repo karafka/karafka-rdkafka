@@ -593,9 +593,9 @@ module Rdkafka
     # `@closing` set so no new call starts.
     #
     # @return [nil]
-    # @raise [Rdkafka::CloseInCallbackError] When the calling thread is inside one of this consumer's
-    #   own callbacks (statistics, error, OAuthBearer token refresh or acknowledgement commit): the
-    #   call it would wait for is below close on the stack and cannot drain.
+    # @raise [Rdkafka::CloseInCallbackError] When the calling thread is inside one of this
+    #   consumer's own callbacks (statistics, error, OAuthBearer token refresh or acknowledgement
+    #   commit): the call it would wait for is below close on the stack and cannot drain.
     # @raise [RdkafkaError] When closing or destroying reported an error
     def close_native
       raise Rdkafka::CloseInCallbackError if Thread.current[Rdkafka::Config::CALLBACK_CLIENT_KEY] == @name

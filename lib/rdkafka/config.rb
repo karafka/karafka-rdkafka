@@ -18,7 +18,7 @@ module Rdkafka
     # Runs `block` with the callback marker ({CALLBACK_CLIENT_KEY}) set to `client_name`, restoring
     # the previous value afterwards. The share consumer's callbacks wrap their user call in this so
     # that a {Rdkafka::ShareConsumer#close} issued from inside one of them can be rejected instead
-    # of hanging. Restoring matters because a callback can poll another handle and fire that client's
+    # of hanging. Restoring matters because a callback can poll another handle and run that client's
     # callback nested inside it.
     # @param client_name [String, nil] the librdkafka client name whose callback is running
     # @yield the callback body
