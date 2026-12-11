@@ -40,9 +40,9 @@ signaled = false
 # Holds at most one token, so no raise lands in the `rescue`
 token = Queue.new
 
-# No `rescue` in the handler: on Rubies without the fix for Ruby bug #22415 (3.3, 4.1.0-preview1)
-# a `rescue` there clears the error that an `ensure` under `Thread.handle_interrupt` unwinds, and the
-# VM segfaults (`hook_before_rewind`)
+# No `rescue` in the handler: a `rescue` there clears the error that an `ensure` under
+# `Thread.handle_interrupt` unwinds, and Ruby 3.3 and 4.1.0-preview1 then segfault in the VM
+# (`hook_before_rewind`, https://bugs.ruby-lang.org/issues/22415)
 trap("USR1") do
   signaled = true
 
