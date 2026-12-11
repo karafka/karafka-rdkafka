@@ -62,6 +62,9 @@ module Rdkafka
       # make `rd_kafka_destroy` block inside the finalizer (process hang at GC/shutdown) or leak the
       # handle.
       #
+      # The body runs through `NativeKafka.outside_trap`, because MRI can run a GC finalizer inside a
+      # signal trap handler, where no mutex can be taken.
+      #
       # @private
       # @param native_kafka [NativeKafka] the wrapped native client
       # @param queue_holder [Array] single-element holder carrying the consumer queue pointer
@@ -74,10 +77,9 @@ module Rdkafka
           NativeKafka.outside_trap do
             next if native_kafka.closed?
 
-            # All of it has to happen inside `NativeKafka#close`, because that is the one path that
-            # also works when a GC finalizer runs in a trap context, where no mutex can be taken. The
-            # error is reported from inside the block because that is the last moment the handle is
-            # still alive to be reported through.
+            # All of it runs inside `NativeKafka#close`, under exclusive access and while the native
+            # client is still alive: the consumer queue belongs to that client, and reporting the
+            # close error goes through it.
             native_kafka.close do |inner|
               close_response = Rdkafka::Bindings.rd_kafka_consumer_close(inner)
 
@@ -87,8 +89,8 @@ module Rdkafka
               report_close_error(native_kafka, close_response)
             end
 
-            # In a trap context the close can leave a busy native client open, and its operations
-            # can still be resolved
+            # Only once the client is destroyed: when an operation is in flight, `#close` leaves the
+            # client to a thread that fails these operations as it destroys it
             Helpers::HandleTracking.fail_unresolved(handles, handles_mutex) if native_kafka.closed?
           end
         end

@@ -11,7 +11,7 @@
 - [Fix] Release an idle consumer's native handle from its GC finalizer also in a trap context, instead of raising `ThreadError` and leaving librdkafka running, which takes the process down when Ruby exits.
 - [Fix] Report a failed consumer close to `Rdkafka::Config.error_callback` also when another thread closes the consumer at the same time, instead of only logging `ClosedInnerError`. Ported from rdkafka-ruby (#1111).
 - [Fix] Keep `ShareConsumer#close` from hanging forever after a thread using the share consumer was killed, or after an interrupted call or a raising signal `trap` handler, except on MRI for calls from its owner thread (the first to use it, or the next one after that thread died).
-- [Fix] Release the native client when an admin or consumer is garbage collected inside a signal `trap` handler with an operation in flight, instead of leaving it open and segfaulting at exit. Ported from rdkafka-ruby (#1163).
+- [Fix] Release the native client when an admin or consumer is garbage collected inside a signal `trap` handler, whether or not an operation is in flight, instead of leaving it open and segfaulting at exit. Ported from rdkafka-ruby (#1163).
 
 ## 0.32.3 (2026-11-30)
 - **[Feature]** Add `#on_offsets_commit_succeeded(list)` to the offset commit listener, called only for a successful commit, and `#offsets_commit_succeeded_listened?` to skip it per commit. For `commit(nil)` the list has every assigned partition (nil offset where nothing was committed).
