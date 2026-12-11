@@ -19,6 +19,7 @@ require "rdkafka"
 require "securerandom"
 require "stringio"
 require_relative "support/assert"
+require_relative "support/wait_for_topic"
 
 TOPIC = "deprecated-partitions-count-names-#{SecureRandom.hex(6)}"
 
@@ -87,18 +88,7 @@ producer = config.producer
 
 begin
   admin.create_topic(TOPIC, 3, 1).wait
-
-  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
-
-  begin
-    admin.metadata(TOPIC)
-  rescue Rdkafka::RdkafkaError => e
-    raise unless e.code == :unknown_topic_or_part
-    raise if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-
-    sleep(0.1)
-    retry
-  end
+  WaitForTopic.wait_for_topic(admin, TOPIC, partitions: 3)
 
   $stderr = StringIO.new
 

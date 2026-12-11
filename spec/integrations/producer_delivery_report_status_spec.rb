@@ -19,6 +19,7 @@
 require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
@@ -29,6 +30,7 @@ topic_name = "it-delivery-status-#{SecureRandom.hex(6)}"
 
 begin
   admin.create_topic(topic_name, 1, 1).wait(max_wait_timeout_ms: 15_000)
+  WaitForTopic.wait_for_topic(admin, topic_name, partitions: 1)
 
   callback_reports = []
   producer.delivery_callback = ->(report) { callback_reports << report }

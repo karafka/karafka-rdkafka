@@ -16,6 +16,7 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
 require_relative "support/list_consumer_group_offsets_settled"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
@@ -58,6 +59,7 @@ consumer = consumer_config.consumer
 
 begin
   admin.create_topic(topic_name, PARTITIONS, 1).wait(max_wait_timeout_ms: 15_000)
+  WaitForTopic.wait_for_topic(admin, topic_name, partitions: PARTITIONS)
 
   PARTITIONS.times do |partition|
     MESSAGES_PER_PARTITION.times do |i|
