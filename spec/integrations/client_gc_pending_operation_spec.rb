@@ -18,6 +18,7 @@
 #   after the client was garbage collected
 
 require_relative "support/mock_cluster"
+require_relative "support/assert"
 require_relative "support/blocked_waiter"
 
 # `GC.start` does not collect a dropped client on JRuby, a JVM collection does
@@ -56,7 +57,7 @@ SCENARIOS = {
 
 trap("USR1") { COLLECT_GARBAGE.call }
 
-SCENARIOS.each_value do |api, in_trap, start|
+SCENARIOS.each do |scenario, (api, in_trap, start)|
   MockCluster.run do |cluster|
     cluster.create_topic(TOPIC, 1)
     cluster.start_request_tracking
@@ -67,10 +68,10 @@ SCENARIOS.each_value do |api, in_trap, start|
     holder = []
     handle = Thread.new { start.call(cluster, holder) }.value
 
-    exit(1) unless cluster.wait_for_request(api)
+    assert(cluster.wait_for_request(api), "#{scenario}: no #{api} request reached the mock cluster")
 
     waiter = BlockedWaiter.start(handle)
-    exit(1) unless waiter
+    assert(waiter, "#{scenario}: the waiter thread did not block on the pending handle")
 
     holder.clear
 
@@ -84,6 +85,10 @@ SCENARIOS.each_value do |api, in_trap, start|
     result = waiter.join(0)&.value
     waiter.kill
 
-    exit(1) unless result == :destroy
+    assert_equal(
+      :destroy,
+      result,
+      "#{scenario}: pending handle result after GC (nil: still waiting after #{DEADLINE}s)"
+    )
   end
 end

@@ -20,6 +20,7 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
 require_relative "support/wait_for_topic"
 
 BOOTSTRAP = "localhost:9092"
@@ -58,7 +59,7 @@ def wait_for_failed_commit(consumer, listener)
     end
   end
 
-  exit(1) if listener.results.empty?
+  assert(!listener.results.empty?, "offset commit listener reported a failed commit within #{TIMEOUT}s")
 
   listener.results.pop
 end
@@ -95,7 +96,7 @@ begin
   deadline = now + TIMEOUT
   message = consumer.poll(100) while message.nil? && now < deadline
 
-  exit(1) if message.nil?
+  assert(message, "consumed the produced message within #{TIMEOUT}s")
 
   # 1. Exceed the max poll interval, so the consumer leaves the group
   sleep((MAX_POLL_INTERVAL_MS / 1_000.0) + 3)
@@ -113,20 +114,28 @@ begin
     sync_error = e
   end
 
-  exit(1) unless sync_error && LOST_ASSIGNMENT_CODES.include?(sync_error.code)
+  assert(
+    sync_error && LOST_ASSIGNMENT_CODES.include?(sync_error.code),
+    "sync commit after leaving the group raises one of #{LOST_ASSIGNMENT_CODES} (got: #{sync_error.inspect})"
+  )
 
   error, reported = wait_for_failed_commit(consumer, listener)
 
-  exit(1) unless error.code == sync_error.code && partition_errors(reported) == [sync_error.code]
+  assert_equal(sync_error.code, error.code, "failed sync commit reported error code")
+  assert_equal([sync_error.code], partition_errors(reported), "failed sync commit reported partition errors")
 
   # 3. An async commit
   consumer.commit(list, true)
 
   error, reported = wait_for_failed_commit(consumer, listener)
 
-  exit(1) unless LOST_ASSIGNMENT_CODES.include?(error.code) && partition_errors(reported) == [error.code]
+  assert(
+    LOST_ASSIGNMENT_CODES.include?(error.code),
+    "failed async commit reported with one of #{LOST_ASSIGNMENT_CODES} (got: #{error.code.inspect})"
+  )
+  assert_equal([error.code], partition_errors(reported), "failed async commit reported partition errors")
 
-  exit(1) unless listener.results.empty?
+  assert(listener.results.empty?, "no other failed commit reported (#{listener.results.size} more)")
 ensure
   consumer.close
   producer.close

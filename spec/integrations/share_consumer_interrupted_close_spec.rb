@@ -31,6 +31,7 @@
 
 require "rdkafka"
 require "timeout"
+require_relative "support/assert"
 
 # Ruby 4.1.0-preview1 segfaults in the VM (`hook_before_rewind`, vm.c) now and then when a trap
 # handler raises while an `ensure` runs under `Thread.handle_interrupt`, which is what this test
@@ -77,7 +78,10 @@ timed_out = Thread.new do
   count
 end.value
 
-exit(1) if timed_out.zero?
+assert(
+  timed_out.positive?,
+  "a ShareConsumer#subscription call was interrupted by Timeout in #{TIMEOUT_RUN_FOR}s"
+)
 
 raised = 0
 signaled = false
@@ -122,12 +126,21 @@ Process.kill("KILL", sender)
 Process.wait(sender)
 trap("USR1", "IGNORE")
 
-exit(1) if raised.zero?
+assert(
+  raised.positive?,
+  "a trap handler raise interrupted ShareConsumer#subscription in #{TRAP_RUN_FOR}s (signal received: " \
+  "#{signaled})"
+)
 
 closer = Thread.new { consumer.close }
 
 # A normal exit runs the share consumer finalizer, which waits for the stuck close
-exit!(1) if closer.join(CLOSE_TIMEOUT).nil?
+assert(
+  closer.join(CLOSE_TIMEOUT),
+  "ShareConsumer#close returned within #{CLOSE_TIMEOUT}s (interrupted calls: #{timed_out} by Timeout, " \
+  "#{raised} by trap)",
+  hard: true
+)
 
 release_owner << true
 owner.join

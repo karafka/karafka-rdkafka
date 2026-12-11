@@ -16,6 +16,7 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
 
 $stdout.sync = true
 
@@ -48,24 +49,46 @@ begin
   report = describe_topics_settled(admin, topic_name, [topic_name, missing_topic_name])
   topics = report.topics.to_h { |topic| [topic[:name], topic] }
 
-  topic = topics.fetch(topic_name) { exit(1) }
-
-  exit(1) unless topic[:error].nil?
-  exit(1) if topic[:topic_id].to_s.empty?
-  exit(1) unless topic[:is_internal] == false
-  exit(1) unless topic[:partitions].map { |partition| partition[:partition] } == (0...PARTITIONS).to_a
-
-  topic[:partitions].each do |partition|
-    exit(1) unless nodes.include?(partition[:leader])
-    exit(1) unless !partition[:replicas].empty? && (partition[:replicas] - nodes).empty?
-    exit(1) unless !partition[:isr].empty? && (partition[:isr] - partition[:replicas]).empty?
+  topic = topics.fetch(topic_name) do
+    assert(false, "#{topic_name} missing from describe_topics (described: #{topics.keys})")
   end
 
-  missing = topics.fetch(missing_topic_name) { exit(1) }
+  assert(topic[:error].nil?, "#{topic_name} described with an error: #{topic[:error].inspect}")
+  assert(!topic[:topic_id].to_s.empty?, "#{topic_name} has no topic id: #{topic[:topic_id].inspect}")
+  assert_equal(false, topic[:is_internal], "#{topic_name} is_internal")
+  assert_equal(
+    (0...PARTITIONS).to_a,
+    topic[:partitions].map { |partition| partition[:partition] },
+    "#{topic_name} partition numbers"
+  )
 
-  exit(1) unless missing[:error].is_a?(Rdkafka::RdkafkaError)
-  exit(1) unless missing[:error].code == :unknown_topic_or_part
-  exit(1) unless missing[:topic_id].nil?
+  topic[:partitions].each do |partition|
+    assert(
+      nodes.include?(partition[:leader]),
+      "partition #{partition[:partition]} leader #{partition[:leader].inspect} not in cluster nodes #{nodes.inspect}"
+    )
+    assert(
+      !partition[:replicas].empty? && (partition[:replicas] - nodes).empty?,
+      "partition #{partition[:partition]} replicas #{partition[:replicas].inspect} " \
+      "empty or outside cluster nodes #{nodes.inspect}"
+    )
+    assert(
+      !partition[:isr].empty? && (partition[:isr] - partition[:replicas]).empty?,
+      "partition #{partition[:partition]} isr #{partition[:isr].inspect} " \
+      "empty or outside replicas #{partition[:replicas].inspect}"
+    )
+  end
+
+  missing = topics.fetch(missing_topic_name) do
+    assert(false, "#{missing_topic_name} missing from describe_topics (described: #{topics.keys})")
+  end
+
+  assert(
+    missing[:error].is_a?(Rdkafka::RdkafkaError),
+    "missing topic error is not an RdkafkaError: #{missing[:error].inspect}"
+  )
+  assert_equal(:unknown_topic_or_part, missing[:error].code, "missing topic error code")
+  assert(missing[:topic_id].nil?, "missing topic has a topic id: #{missing[:topic_id].inspect}")
 ensure
   begin
     admin.delete_topic(topic_name).wait(max_wait_timeout_ms: 15_000)

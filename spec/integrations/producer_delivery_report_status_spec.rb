@@ -18,6 +18,7 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
 
 $stdout.sync = true
 
@@ -37,15 +38,24 @@ begin
 
   leader = producer.metadata(topic_name).topics.first[:partitions].first[:leader]
 
-  exit(1) unless report.persisted?
-  exit(1) unless report.latency.is_a?(Integer) && report.latency.positive?
-  exit(1) unless report.broker_id == leader
+  assert(
+    report.persisted?,
+    "delivered message persisted (status: #{report.status.inspect}, error: #{report.error.inspect})"
+  )
+  assert(
+    report.latency.is_a?(Integer) && report.latency.positive?,
+    "positive Integer latency (got: #{report.latency.inspect})"
+  )
+  assert_equal(leader, report.broker_id, "report broker_id is the partition leader")
 
   callback_report = callback_reports.first
 
-  exit(1) if callback_report.nil?
-  exit(1) unless [callback_report.status, callback_report.latency, callback_report.broker_id] ==
-    [report.status, report.latency, report.broker_id]
+  assert(callback_report, "delivery callback got a report (reports: #{callback_reports.size})")
+  assert_equal(
+    [report.status, report.latency, report.broker_id],
+    [callback_report.status, callback_report.latency, callback_report.broker_id],
+    "callback report [status, latency, broker_id] matches the handle report"
+  )
 ensure
   begin
     admin.delete_topic(topic_name).wait(max_wait_timeout_ms: 15_000)
@@ -67,9 +77,12 @@ begin
   # its `error` and `status` can be inspected to decide on a retry
   report = handle.wait(max_wait_timeout_ms: 15_000, raise_response_error: false)
 
-  exit(1) unless report.error.is_a?(Rdkafka::RdkafkaError)
-  exit(1) unless report.not_persisted?
-  exit(1) unless report.broker_id.nil?
+  assert(
+    report.error.is_a?(Rdkafka::RdkafkaError),
+    "unreachable delivery has an error (got: #{report.error.inspect})"
+  )
+  assert(report.not_persisted?, "unreachable delivery not persisted (status: #{report.status.inspect})")
+  assert_equal(nil, report.broker_id, "unreachable delivery broker_id")
 ensure
   unreachable.close
 end
