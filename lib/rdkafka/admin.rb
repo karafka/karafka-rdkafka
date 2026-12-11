@@ -73,12 +73,14 @@ module Rdkafka
       # @return [Proc] finalizer proc that must not reference the admin instance
       def finalizer(native_kafka, handles, handles_mutex)
         proc do
-          next if native_kafka.closed?
+          NativeKafka.outside_trap do
+            next if native_kafka.closed?
 
-          native_kafka.close
-          # In a trap context the close can leave a busy native client open, and its operations
-          # can still be resolved
-          Helpers::HandleTracking.fail_unresolved(handles, handles_mutex) if native_kafka.closed?
+            native_kafka.close
+            # In a trap context the close can leave a busy native client open, and its operations
+            # can still be resolved
+            Helpers::HandleTracking.fail_unresolved(handles, handles_mutex) if native_kafka.closed?
+          end
         end
       end
     end
