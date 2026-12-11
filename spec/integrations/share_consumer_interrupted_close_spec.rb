@@ -33,12 +33,6 @@ require "rdkafka"
 require "timeout"
 require_relative "support/assert"
 
-# Ruby 4.1.0-preview1 segfaults in the VM (`hook_before_rewind`, vm.c) now and then when a trap
-# handler raises while an `ensure` runs under `Thread.handle_interrupt`, which is what this test
-# does thousands of times. It reproduces without rdkafka and is fixed on Ruby master, so the test is
-# skipped on that preview only.
-exit(0) if RUBY_ENGINE == "ruby" && RUBY_DESCRIPTION.include?("4.1.0preview1")
-
 TIMEOUT_RUN_FOR = 2
 TRAP_RUN_FOR = 10
 SENDER_BOOT_TIMEOUT = 60
