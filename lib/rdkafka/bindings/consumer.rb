@@ -65,11 +65,13 @@ module Rdkafka
 
       tpl = Rdkafka::Consumer::TopicPartitionList.from_native_tpl(partitions_ptr).freeze
       begin
-        case code
-        when RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS
-          opaque.call_on_partitions_assigned(tpl)
-        when RD_KAFKA_RESP_ERR__REVOKE_PARTITIONS
-          opaque.call_on_partitions_revoked(tpl)
+        Rdkafka::Config.with_callback_client(Rdkafka::Bindings.rd_kafka_name(client_ptr)) do
+          case code
+          when RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS
+            opaque.call_on_partitions_assigned(tpl)
+          when RD_KAFKA_RESP_ERR__REVOKE_PARTITIONS
+            opaque.call_on_partitions_revoked(tpl)
+          end
         end
       rescue Exception => err
         Rdkafka::Config.logger.error("Unhandled exception: #{err.class} - #{err.message}")
@@ -85,7 +87,7 @@ module Rdkafka
     # from the consumer close, on the thread that calls them
     OffsetCommitCallback = FFI::Function.new(
       :void, [:pointer, :int, :pointer, :pointer]
-    ) do |_client_ptr, code, offsets_ptr, opaque_ptr|
+    ) do |client_ptr, code, offsets_ptr, opaque_ptr|
       opaque = Rdkafka::Config.opaques[opaque_ptr.to_i]
       next unless opaque
 
@@ -110,22 +112,24 @@ module Rdkafka
         end
         tpl.freeze
 
-        begin
-          opaque.call_on_offsets_committed(error, tpl) if every
-        rescue Exception => err
-          Rdkafka::Config.logger.error("Unhandled exception: #{err.class} - #{err.message}")
-        end
+        Rdkafka::Config.with_callback_client(Rdkafka::Bindings.rd_kafka_name(client_ptr)) do
+          begin
+            opaque.call_on_offsets_committed(error, tpl) if every
+          rescue Exception => err
+            Rdkafka::Config.logger.error("Unhandled exception: #{err.class} - #{err.message}")
+          end
 
-        begin
-          opaque.call_on_offsets_commit_failed(error, tpl) if on_failure
-        rescue Exception => err
-          Rdkafka::Config.logger.error("Unhandled exception: #{err.class} - #{err.message}")
-        end
+          begin
+            opaque.call_on_offsets_commit_failed(error, tpl) if on_failure
+          rescue Exception => err
+            Rdkafka::Config.logger.error("Unhandled exception: #{err.class} - #{err.message}")
+          end
 
-        begin
-          opaque.call_on_offsets_commit_succeeded(tpl) if on_success
-        rescue Exception => err
-          Rdkafka::Config.logger.error("Unhandled exception: #{err.class} - #{err.message}")
+          begin
+            opaque.call_on_offsets_commit_succeeded(tpl) if on_success
+          rescue Exception => err
+            Rdkafka::Config.logger.error("Unhandled exception: #{err.class} - #{err.message}")
+          end
         end
       end
     end

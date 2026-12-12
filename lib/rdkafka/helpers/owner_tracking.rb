@@ -82,10 +82,7 @@ module Rdkafka
       # @param mutex [Mutex] the includer's access mutex, held by the caller
       # @param condition [ConditionVariable] waited on with `mutex` released
       # @param action [String] what the caller waits to do, for the warning
-      # @param block_in_own_operation [Boolean] whether an owner that waits from inside its own
-      #   operation, with no fiber scheduler, waits on `condition` alone, as the full protocol does,
-      #   instead of on the clock
-      def wait_for_owner_operations(mutex, condition, action, block_in_own_operation: false)
+      def wait_for_owner_operations(mutex, condition, action)
         return unless @owner_operations.positive?
 
         began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -95,14 +92,6 @@ module Rdkafka
           owner = @owner
 
           break unless owner.is_a?(Thread) && owner.alive?
-
-          # That operation is below the caller on the stack, so the count cannot drain, and without
-          # a fiber scheduler no other fiber can drain it either: the wait stays visible to Ruby's
-          # deadlock detection
-          if block_in_own_operation && owner.equal?(Thread.current) && Fiber.scheduler.nil?
-            condition.wait(mutex)
-            next
-          end
 
           condition.wait(mutex, EXCLUSIVE_WAIT_STEP)
           next if reported

@@ -321,6 +321,13 @@ module Rdkafka
     end
   end
 
+  # Error class for closing a client from one of its own callbacks.
+  class CloseInCallbackError < BaseError
+    def initialize
+      super("Cannot close the client from one of its own callbacks")
+    end
+  end
+
   # Error class for librdkafka library loading failures (e.g., glibc compatibility issues).
   class LibraryLoadError < BaseError; end
 end

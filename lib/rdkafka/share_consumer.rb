@@ -26,7 +26,10 @@ module Rdkafka
   #   are all serviced from within {#poll}, or from {#events_poll} when the caller is not polling
   #   for records) and the native handle must never be used from a polling thread, so only the
   #   {#close} interaction is synchronized here. {#close} may be called from any thread and waits
-  #   for in-flight calls to finish before tearing down.
+  #   for in-flight calls to finish before tearing down. Calling it from a callback that runs inside
+  #   one of the consumer's own calls - the statistics, error, OAuthBearer token refresh or
+  #   acknowledgement commit callback - raises {Rdkafka::CloseInCallbackError} instead, because that
+  #   call cannot finish while close waits for it.
   #
   # Preview limitations inherited from librdkafka worth knowing at this layer:
   # - `max.poll.records` (default 500) is a soft bound
@@ -492,7 +495,7 @@ module Rdkafka
     def acknowledgement_commit_callback=(callback)
       raise TypeError.new("Callback has to be callable") unless callback.nil? || callback.respond_to?(:call)
 
-      function = callback && self.class.build_acknowledgement_commit_function(callback)
+      function = callback && self.class.build_acknowledgement_commit_function(callback, @name)
 
       with_native(__method__) do |native|
         error_ptr = Rdkafka::Bindings.rd_kafka_share_set_acknowledgement_commit_cb(
@@ -519,15 +522,20 @@ module Rdkafka
     #
     # @private
     # @param callback [#call] user callable
+    # @param name [String] this consumer's librdkafka client name, recorded on the thread for the
+    #   duration of the callback so {#close} can reject a close issued from inside it. Only the name
+    #   is captured, never the consumer, so the retained function cannot pin the consumer.
     # @return [FFI::Function] native callback function
-    def self.build_acknowledgement_commit_function(callback)
+    def self.build_acknowledgement_commit_function(callback, name)
       FFI::Function.new(
         :void, [:pointer, :pointer, :int, :pointer]
       ) do |_share_ptr, list_ptr, err_code, _opaque|
-        callback.call(
-          partition_offsets_from_native(list_ptr),
-          Rdkafka::RdkafkaError.build(err_code) || nil
-        )
+        Rdkafka::Config.with_callback_client(name) do
+          callback.call(
+            partition_offsets_from_native(list_ptr),
+            Rdkafka::RdkafkaError.build(err_code) || nil
+          )
+        end
       rescue Exception => err
         Rdkafka::Config.logger.error("Unhandled exception in acknowledgement commit callback: #{err.class} - #{err.message}")
       end
@@ -608,10 +616,13 @@ module Rdkafka
     # librdkafka preview).
     #
     # @return [nil]
+    # @raise [Rdkafka::CloseInCallbackError] When called from a callback that runs inside one of the
+    #   consumer's own calls - the statistics, error, OAuthBearer token refresh or acknowledgement
+    #   commit callback. That call is below close on the stack and cannot finish while close waits,
+    #   so close fails fast and leaves the consumer open: close it after the callback returns.
     # @raise [RdkafkaError] When closing or destroying reported an error. librdkafka leaves the
     #   instance intact in that case, so the consumer keeps its native handle and `close` can be
-    #   retried (for example after returning from the acknowledgement commit callback, from
-    #   within which closing is rejected).
+    #   retried.
     def close
       return if closed?
 
@@ -636,19 +647,19 @@ module Rdkafka
     # `@closing` set so no new call starts.
     #
     # @return [nil]
+    # @raise [Rdkafka::CloseInCallbackError] When the calling thread is inside one of this
+    #   consumer's own callbacks (statistics, error, OAuthBearer token refresh or acknowledgement
+    #   commit): the call it would wait for is below close on the stack and cannot drain.
     # @raise [RdkafkaError] When closing or destroying reported an error
     def close_native
+      raise Rdkafka::CloseInCallbackError if Rdkafka::Config.in_callback_of?(self)
+
       # Wait for in-flight calls on other threads to finish using the handle. The wait releases
       # `@access_mutex`, so those calls can decrement the counter, while `@closing` keeps new
       # calls out.
       @operations_done.wait(@access_mutex) until @operations_in_progress.zero?
 
-      wait_for_owner_operations(
-        @access_mutex,
-        @operations_done,
-        "close the share consumer",
-        block_in_own_operation: true
-      )
+      wait_for_owner_operations(@access_mutex, @operations_done, "close the share consumer")
 
       native = @state.native
 

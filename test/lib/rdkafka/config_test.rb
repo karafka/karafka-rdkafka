@@ -511,4 +511,48 @@ describe Rdkafka::Config do
       real_conf_destroy&.call(created_conf) if created_conf
     end
   end
+
+  describe ".in_callback_of?" do
+    let(:client) { Object.new }
+
+    it "returns false when no callback is running and does not read the client name" do
+      client.expects(:name).never
+
+      assert_same(false, described_class.in_callback_of?(client))
+    end
+
+    it "returns false when the running callback belongs to another client" do
+      client.expects(:name).returns("rdkafka#consumer-1")
+      result = nil
+
+      described_class.with_callback_client("rdkafka#producer-9") do
+        result = described_class.in_callback_of?(client)
+      end
+
+      assert_same(false, result)
+    end
+
+    it "returns true while a callback of the client is running" do
+      client.expects(:name).returns("rdkafka#consumer-1")
+      result = nil
+
+      described_class.with_callback_client("rdkafka#consumer-1") do
+        result = described_class.in_callback_of?(client)
+      end
+
+      assert_same(true, result)
+    end
+
+    it "restores the previous marker when a nested callback returns" do
+      described_class.with_callback_client("outer") do
+        described_class.with_callback_client("inner") do
+          assert_equal("inner", Thread.current[described_class::CALLBACK_CLIENT_KEY])
+        end
+
+        assert_equal("outer", Thread.current[described_class::CALLBACK_CLIENT_KEY])
+      end
+
+      assert_nil(Thread.current[described_class::CALLBACK_CLIENT_KEY])
+    end
+  end
 end

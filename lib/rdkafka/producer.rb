@@ -283,8 +283,14 @@ module Rdkafka
     end
 
     # Close this producer and wait for the internal poll queue to empty.
+    #
+    # @raise [Rdkafka::CloseInCallbackError] When called from a callback that runs inside one of the
+    #   producer's own calls - the statistics, error, OAuthBearer token refresh or delivery report
+    #   callback. That call is below close on the stack and cannot finish while close waits, so
+    #   close fails fast and leaves the producer open: close it after the callback returns.
     def close
       return if closed?
+      raise Rdkafka::CloseInCallbackError if Rdkafka::Config.in_callback_of?(self)
       ObjectSpace.undefine_finalizer(self)
 
       @native_kafka.close do
@@ -654,13 +660,15 @@ module Rdkafka
     def call_delivery_callback(delivery_report, delivery_handle)
       return unless @delivery_callback
 
-      case @delivery_callback_arity
-      when 0
-        @delivery_callback.call
-      when 1
-        @delivery_callback.call(delivery_report)
-      else
-        @delivery_callback.call(delivery_report, delivery_handle)
+      Rdkafka::Config.with_callback_client(name) do
+        case @delivery_callback_arity
+        when 0
+          @delivery_callback.call
+        when 1
+          @delivery_callback.call(delivery_report)
+        else
+          @delivery_callback.call(delivery_report, delivery_handle)
+        end
       end
     end
 

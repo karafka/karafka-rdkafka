@@ -1,6 +1,7 @@
 # Rdkafka Changelog
 
 ## 0.32.4 (Unreleased)
+- **[Breaking]** Raise `Rdkafka::CloseInCallbackError` from `Consumer#close` and `Producer#close` called from one of that client's own callbacks, instead of hanging (consumer) or raising `ThreadError` (producer), and leave the client open to close after the callback returns.
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
 - [Enhancement] Bump the bundled OpenSSL to `3.5.10` (LTS) for its security fixes. Ported from rdkafka-ruby (#1141).
 - [Enhancement] Build the bundled zstd with `-O3` in the glibc precompiled gems for faster zstd compression and decompression. Ported from rdkafka-ruby (#1147).
@@ -12,6 +13,7 @@
 - [Fix] Release an idle consumer's native handle from its GC finalizer also in a trap context, instead of raising `ThreadError` and leaving librdkafka running, which takes the process down when Ruby exits.
 - [Fix] Report a failed consumer close to `Rdkafka::Config.error_callback` also when another thread closes the consumer at the same time, instead of only logging `ClosedInnerError`. Ported from rdkafka-ruby (#1111).
 - [Fix] Keep `ShareConsumer#close` from hanging forever after a thread using the share consumer was killed, or after an interrupted call or a raising signal `trap` handler, except on MRI for calls from its owner thread (the first to use it, or the next one after that thread died).
+- [Fix] Make `ShareConsumer#close` called from one of the consumer's own callbacks (statistics, error, OAuthBearer token refresh or acknowledgement commit) raise `Rdkafka::CloseInCallbackError` instead of hanging, and leave the consumer open so the caller closes it after returning from the callback.
 
 ## 0.32.3 (2026-11-30)
 - **[Feature]** Add `#on_offsets_commit_succeeded(list)` to the offset commit listener, called only for a successful commit, and `#offsets_commit_succeeded_listened?` to skip it per commit. For `commit(nil)` the list has every assigned partition (nil offset where nothing was committed).

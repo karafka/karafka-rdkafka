@@ -882,6 +882,154 @@ describe Rdkafka::Consumer do
         times.each { |time| assert_operator(time, :<, close_time) }
       end
     end
+
+    it "raises CloseInCallbackError instead of hanging when close runs inside the statistics callback" do
+      consumer = rdkafka_consumer_config("statistics.interval.ms": 100).consumer
+      name = consumer.name
+      outcome = nil
+
+      Rdkafka::Config.statistics_callback = lambda do |stats|
+        next if outcome || stats["name"] != name
+
+        begin
+          consumer.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      poller = Thread.new do
+        50.times do
+          break if outcome
+          consumer.poll(100)
+        end
+      end
+
+      refute_nil(poller.join(20), "close from the statistics callback must not hang")
+      assert_equal(Rdkafka::CloseInCallbackError, outcome)
+      assert_same(false, consumer.closed?, "the rejected close must leave the consumer open")
+
+      consumer.close
+
+      assert_same(true, consumer.closed?)
+    ensure
+      Rdkafka::Config.statistics_callback = nil
+      poller&.kill
+      consumer&.close unless consumer&.closed?
+    end
+
+    it "raises CloseInCallbackError instead of hanging when close runs inside the error callback" do
+      # A dead bootstrap makes librdkafka report transport errors when the queue is served, firing
+      # the error callback from inside poll.
+      consumer = rdkafka_consumer_config("bootstrap.servers": "127.0.0.1:1").consumer
+      name = consumer.name
+      outcome = nil
+
+      Rdkafka::Config.error_callback = lambda do |error|
+        next if outcome || error.instance_name != name
+
+        begin
+          consumer.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      poller = Thread.new do
+        100.times do
+          break if outcome
+          consumer.poll(100)
+        end
+      rescue Rdkafka::RdkafkaError
+        :done
+      end
+
+      refute_nil(poller.join(20), "close from the error callback must not hang")
+      assert_equal(Rdkafka::CloseInCallbackError, outcome)
+      assert_same(false, consumer.closed?, "the rejected close must leave the consumer open")
+    ensure
+      Rdkafka::Config.error_callback = nil
+      poller&.kill
+      consumer&.close unless consumer&.closed?
+    end
+
+    it "raises CloseInCallbackError instead of hanging when close runs inside the offset commit callback" do
+      state = {}
+      listener = Struct.new(:state) do
+        def on_offsets_committed(_error, _list)
+          return if state[:outcome]
+
+          begin
+            state[:consumer].close
+            state[:outcome] = :closed
+          rescue => e
+            state[:outcome] = e.class
+          end
+        end
+      end.new(state)
+
+      config = rdkafka_consumer_config
+      config.consumer_offset_commit_listener = listener
+      consumer = config.consumer
+      state[:consumer] = consumer
+      consumer.subscribe(topic)
+      wait_for_assignment(consumer)
+      consumer.commit(nil, true)
+
+      poller = Thread.new do
+        100.times do
+          break if state[:outcome]
+          consumer.poll(100)
+        end
+      end
+
+      refute_nil(poller.join(20), "close from the offset commit callback must not hang")
+      assert_equal(Rdkafka::CloseInCallbackError, state[:outcome])
+      assert_same(false, consumer.closed?, "the rejected close must leave the consumer open")
+
+      consumer.close
+
+      assert_same(true, consumer.closed?)
+    ensure
+      poller&.kill
+      consumer&.close unless consumer&.closed?
+    end
+
+    it "closes a different consumer from a callback (the client-name check)" do
+      a = rdkafka_consumer_config("statistics.interval.ms": 100).consumer
+      b = rdkafka_consumer_config("statistics.interval.ms": 0).consumer
+      a_name = a.name
+      outcome = nil
+
+      Rdkafka::Config.statistics_callback = lambda do |stats|
+        next if outcome || stats["name"] != a_name
+
+        begin
+          b.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      poller = Thread.new do
+        50.times do
+          break if outcome
+          a.poll(100)
+        end
+      end
+
+      refute_nil(poller.join(20), "closing another consumer from a callback must not hang")
+      assert_equal(:closed, outcome, "closing a different consumer from a callback must succeed")
+      assert_same(true, b.closed?)
+    ensure
+      Rdkafka::Config.statistics_callback = nil
+      poller&.kill
+      a&.close unless a&.closed?
+      b&.close unless b&.closed?
+    end
   end
 
   describe "#position, #commit, #committed and #store_offset" do

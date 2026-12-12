@@ -55,7 +55,7 @@ module Rdkafka
           Rdkafka::Producer.partition_count_cache.set(topic_name, partition_count)
         end
 
-        statistics_callback.call(stats)
+        Rdkafka::Config.with_callback_client(stats["name"]) { statistics_callback.call(stats) }
       end
 
       # Return 0 so librdkafka frees the json string
@@ -119,7 +119,8 @@ module Rdkafka
         end
 
         error.set_backtrace(caller)
-        error_callback.call(error)
+
+        Rdkafka::Config.with_callback_client(instance_name) { error_callback.call(error) }
       end
     end
 
@@ -156,7 +157,7 @@ module Rdkafka
         # ShareConsumer#name.
         Rdkafka::Config.opaques[opaque_ptr.to_i]&.capture_client_name(client_name)
 
-        refresh_callback.call(config, client_name)
+        Rdkafka::Config.with_callback_client(client_name) { refresh_callback.call(config, client_name) }
       end
     end
   end

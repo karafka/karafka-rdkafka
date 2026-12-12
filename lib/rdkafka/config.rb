@@ -6,6 +6,46 @@ module Rdkafka
   # configuration options is available on
   # https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md.
   class Config
+    # Fiber-local key (read and written through `Thread#[]`, which is fiber-local) holding the
+    # librdkafka client name whose callback is currently running: the statistics, error,
+    # OAuthBearer token refresh, delivery report, rebalance or offset commit callback, or a share
+    # consumer's acknowledgement commit callback. All of these fire synchronously inside a call on
+    # the thread serving the handle's queue. {Rdkafka::Consumer#close}, {Rdkafka::Producer#close}
+    # and {Rdkafka::ShareConsumer#close} read it to reject a close issued from inside one of that
+    # client's own callbacks, which cannot wait for the call it sits below on the stack.
+    # @!visibility private
+    CALLBACK_CLIENT_KEY = :rdkafka_callback_client_name
+
+    # Runs `block` with the callback marker ({CALLBACK_CLIENT_KEY}) set to `client_name`, restoring
+    # the previous value afterwards. The share consumer's callbacks wrap their user call in this so
+    # that a {Rdkafka::ShareConsumer#close} issued from inside one of them can be rejected instead
+    # of hanging. Restoring matters because a callback can poll another handle and run that client's
+    # callback nested inside it.
+    # @param client_name [String, nil] the librdkafka client name whose callback is running
+    # @yield the callback body
+    # @return [Object] the block's return value
+    # @!visibility private
+    def self.with_callback_client(client_name)
+      previous = Thread.current[CALLBACK_CLIENT_KEY]
+      Thread.current[CALLBACK_CLIENT_KEY] = client_name
+      yield
+    ensure
+      Thread.current[CALLBACK_CLIENT_KEY] = previous
+    end
+
+    # Whether the calling thread is inside one of `client`'s own callbacks, per the marker set by
+    # {.with_callback_client}. A client's `#close` uses it to fail fast when the call the callback
+    # sits in is below close on the stack and cannot finish while close waits.
+    # @param client [Consumer, Producer, ShareConsumer] the client whose callbacks are checked
+    # @return [Boolean] true only while one of that client's callbacks is running on this thread
+    # @!visibility private
+    def self.in_callback_of?(client)
+      name = Thread.current[CALLBACK_CLIENT_KEY]
+      return false if name.nil?
+
+      name == client.name
+    end
+
     # @!visibility private
     @@logger = Logger.new($stdout)
     # @!visibility private
