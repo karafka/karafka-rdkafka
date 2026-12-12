@@ -35,8 +35,6 @@ begin
     fail_spec("kafka-no-authorizer broker at #{BOOTSTRAP} is not reachable: #{e.class}: #{e.message}")
   end
 
-  # Positive control: CreateAcls must fail with security_disabled on this broker, so the empty
-  # list accepted below cannot come from a broker that has an authorizer and no ACLs
   begin
     admin.create_acl(
       resource_type: Rdkafka::Bindings::RD_KAFKA_RESOURCE_TOPIC,
