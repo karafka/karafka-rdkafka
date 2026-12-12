@@ -321,6 +321,13 @@ module Rdkafka
     end
   end
 
+  # Error class for closing a share consumer from one of its own callbacks.
+  class CloseInCallbackError < BaseError
+    def initialize
+      super("Cannot close the share consumer from one of its own callbacks")
+    end
+  end
+
   # Error class for librdkafka library loading failures (e.g., glibc compatibility issues).
   class LibraryLoadError < BaseError; end
 end
