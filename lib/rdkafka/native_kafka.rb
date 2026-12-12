@@ -13,6 +13,37 @@ module Rdkafka
 
     private_constant :DEFER_INTERRUPTS
 
+    class << self
+      # Runs a teardown that needs a mutex outside a signal trap handler.
+      #
+      # MRI refuses every mutex and condition variable inside a signal trap handler with
+      # `ThreadError: can't be called from trap context`, and a GC finalizer runs there when a trap
+      # handler triggers the collection. A teardown that stops there leaves the native client open
+      # with its threads running, and the process segfaults at exit, so it runs on a new thread.
+      #
+      # That thread is not joined: a trap handler runs on the main thread and can interrupt that
+      # thread while it holds a lock the teardown needs, the `AbstractHandle` registry lock or this
+      # client's own access lock. Joining here would wait for a thread waiting on this one.
+      #
+      # @yield the teardown to run
+      # @return [Object, nil] the block result, or nil when the teardown went to another thread
+      def outside_trap
+        return yield unless trap_context?
+
+        Thread.new { yield }
+
+        nil
+      end
+
+      # @return [Boolean] whether the current thread runs a signal trap handler
+      def trap_context?
+        Mutex.new.synchronize { nil }
+        false
+      rescue ThreadError
+        true
+      end
+    end
+
     # Creates a new NativeKafka wrapper
     # @param inner [FFI::Pointer] pointer to the native Kafka handle
     # @param run_polling_thread [Boolean] whether to run a background polling thread
@@ -327,12 +358,13 @@ module Rdkafka
     def close(object_id = nil, &block)
       return if closed?
 
-      # A GC finalizer can run here from a trap context, where no mutex can be taken and no thread
-      # can be waited for. There the handle is destroyed only if nothing is using it.
-      unless blocking_allowed?
-        teardown_if_idle(&block)
+      # A GC finalizer can run inside a signal trap handler, where every mutex raises
+      # `ThreadError`. Destroy the handle there when nothing is using it; when something is, run
+      # the full teardown on a thread the handler does not wait for.
+      if self.class.trap_context?
+        return nil if teardown_if_idle(&block)
 
-        return nil
+        return self.class.outside_trap { close(&block) }
       end
 
       # Indicate to the outside world that we are closing
@@ -384,26 +416,6 @@ module Rdkafka
           @operations_done.broadcast
         end
       end
-    end
-
-    # Whether the caller can wait for exclusive access
-    #
-    # A GC finalizer can be run in a trap context, and there `Mutex#synchronize` and
-    # `ConditionVariable#wait` raise `ThreadError` instead of blocking. Asking the access mutex is
-    # the only way to find out, and it costs one uncontended lock per close.
-    #
-    # A `ThreadError` is also what a recursive close raises - a caller that holds the access mutex
-    # itself. That one is not a trap context and must keep raising, so it is answered before asking.
-    #
-    # @return [Boolean] whether the caller can block
-    def blocking_allowed?
-      # Held by this very thread: `#exclusively` raises `ThreadError` here, as it always has, and
-      # treating that as a trap context would leave the handle open without telling anyone
-      return true if @access_mutex.owned?
-
-      @access_mutex.synchronize { true }
-    rescue ThreadError
-      false
     end
 
     # Destroys the handle once the caller holds exclusive access

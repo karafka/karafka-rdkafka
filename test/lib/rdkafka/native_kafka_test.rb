@@ -921,3 +921,60 @@ describe Rdkafka::NativeKafka, "#close from a thread that already holds the acce
     assert_predicate(client, :closed?)
   end
 end
+
+# Separate describe block for the trap-context helpers: `.outside_trap` needs a real thread, and
+# the main describe block stubs `Thread.new`
+describe Rdkafka::NativeKafka, ".outside_trap and .trap_context?" do
+  # A trap context is MRI's rule for signal handlers. JRuby runs a trap handler on a thread that
+  # is allowed to block
+  before { skip "Depends on MRI's trap-context blocking restriction" if defined?(JRUBY_VERSION) }
+
+  it "yields on the current thread outside a signal trap handler" do
+    assert_equal(:value, described_class.outside_trap { :value })
+  end
+
+  it "reports false outside a signal trap handler" do
+    refute_predicate(described_class, :trap_context?)
+  end
+
+  it "reports true while a signal trap handler runs" do
+    reported = nil
+
+    in_trap_context { reported = described_class.trap_context? }
+
+    assert(reported)
+  end
+
+  it "returns nil and runs the teardown on another thread in a signal trap handler" do
+    ran = []
+    reported = :unset
+
+    in_trap_context { reported = described_class.outside_trap { ran << :value } }
+
+    assert_nil(reported)
+    # The teardown went to another thread, so it can still be running when the handler returns
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5
+    while ran.empty? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+      sleep(0.01)
+    end
+
+    assert_equal([:value], ran)
+  end
+
+  it "does not wait for a teardown blocked on a lock the trapping thread holds" do
+    mutex = Mutex.new
+    done = Queue.new
+    reported = :unset
+
+    # A trap handler runs on the main thread, here while it holds `mutex`. Waiting for the teardown
+    # thread here would wait for a thread waiting for this one
+    mutex.synchronize do
+      in_trap_context do
+        reported = described_class.outside_trap { mutex.synchronize { done << :value } }
+      end
+    end
+
+    assert_nil(reported)
+    assert_equal(:value, done.pop)
+  end
+end

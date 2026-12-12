@@ -66,6 +66,9 @@ module Rdkafka
       # Builds the GC finalizer for an admin. It mirrors {#close}: destroy the native client, then
       # fail the operations still unresolved, so a thread waiting on one of their handles returns.
       #
+      # The body runs through `NativeKafka.outside_trap`, because MRI can run a GC finalizer inside a
+      # signal trap handler, where no mutex can be taken.
+      #
       # @private
       # @param native_kafka [NativeKafka] the wrapped native client
       # @param handles [Array<AbstractHandle>] tracked handles of the admin
@@ -73,12 +76,14 @@ module Rdkafka
       # @return [Proc] finalizer proc that must not reference the admin instance
       def finalizer(native_kafka, handles, handles_mutex)
         proc do
-          next if native_kafka.closed?
+          NativeKafka.outside_trap do
+            next if native_kafka.closed?
 
-          native_kafka.close
-          # In a trap context the close can leave a busy native client open, and its operations
-          # can still be resolved
-          Helpers::HandleTracking.fail_unresolved(handles, handles_mutex) if native_kafka.closed?
+            native_kafka.close
+            # Only once the client is destroyed: when an operation is in flight, `#close` leaves the
+            # client to a thread that fails these operations as it destroys it
+            Helpers::HandleTracking.fail_unresolved(handles, handles_mutex) if native_kafka.closed?
+          end
         end
       end
     end
