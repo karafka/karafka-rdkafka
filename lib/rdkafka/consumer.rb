@@ -282,7 +282,7 @@ module Rdkafka
     # @raise [Rdkafka::CloseInCallbackError] When called from a callback that runs inside one of the
     #   consumer's own calls - the statistics, error, OAuthBearer token refresh, rebalance or
     #   offset commit callback. That call is below close on the stack and cannot finish while close
-    #   waits, so close fails fast and leaves the consumer open: close it after the callback returns.
+    #   waits, so close fails fast and leaves the consumer open for a close after the callback.
     def close
       return if closed?
       raise Rdkafka::CloseInCallbackError if Rdkafka::Config.in_callback_of?(self)
