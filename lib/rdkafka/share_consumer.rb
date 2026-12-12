@@ -379,6 +379,60 @@ module Rdkafka
       nil
     end
 
+    # Acknowledges a batch of messages delivered by {#poll} with one acknowledge type, as one call
+    # instead of one {#acknowledge} per message.
+    #
+    # The messages are acknowledged in the given order. It stops at the first message that cannot
+    # be acknowledged and raises its error: the messages before it stay acknowledged, the ones
+    # after it are not acknowledged.
+    #
+    # @param messages [Array<ShareConsumer::Message, #topic, #partition, #offset>] the messages to
+    #   acknowledge, accepted in the same forms as by {#acknowledge}. An error entry returned by
+    #   {#poll} for a message that failed to build is not accepted: acknowledge it on its own first,
+    #   with {#acknowledge} and an object built from its `details`, and leave it out
+    # @param type [Symbol] `:accept`, `:release` or `:reject`, as for {#acknowledge}
+    # @return [nil]
+    # @raise [ArgumentError] For an unknown acknowledge type, or an entry that does not respond to
+    #   `#topic`, `#partition` and `#offset` (such as an error entry), before any message is
+    #   acknowledged
+    # @raise [RdkafkaError] For the first message that cannot be acknowledged, with the same
+    #   error {#acknowledge} raises for it
+    def acknowledge_batch(messages, type = :accept)
+      ack_type = ACKNOWLEDGE_TYPES.fetch(type) do
+        raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"
+      end
+
+      invalid = messages.index do |message|
+        !(message.is_a?(Message) ||
+          (message.respond_to?(:topic) && message.respond_to?(:partition) && message.respond_to?(:offset)))
+      end
+
+      if invalid
+        raise ArgumentError, "Entry #{invalid} is not a message to acknowledge (#{messages[invalid].class})"
+      end
+
+      with_native(__method__) do |native|
+        messages.each do |message|
+          response = Rdkafka::Bindings.rd_kafka_share_acknowledge_offset(
+            native,
+            message.topic,
+            message.partition,
+            message.offset,
+            ack_type
+          )
+
+          next if response == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
+
+          Rdkafka::RdkafkaError.validate!(
+            response,
+            "Error acknowledging #{message.topic}/#{message.partition}@#{message.offset}"
+          )
+        end
+      end
+
+      nil
+    end
+
     # Sends all pending acknowledgements to the broker and waits for the responses.
     #
     # @param timeout_ms [Integer] Maximum time to wait for the broker replies

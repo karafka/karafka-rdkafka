@@ -30,6 +30,7 @@ end
 require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
+require_relative "support/wait_for_topic"
 
 TOPIC = "it-consumer-poll-batch-nb-offset-reset-position-#{SecureRandom.uuid}"
 TIMEOUT = 30
@@ -48,13 +49,7 @@ end
 
 def create_topic_with_messages(admin, producer, count)
   admin.create_topic(TOPIC, 1, 1).wait(max_wait_timeout_ms: 15_000)
-
-  deadline = now + TIMEOUT
-  until topic_visible?(admin)
-    assert(now <= deadline, "#{TOPIC} not visible in metadata #{TIMEOUT}s after create_topic")
-
-    sleep(0.1)
-  end
+  WaitForTopic.wait_for_topic(admin, TOPIC, partitions: 1)
 
   count.times { |i| producer.produce(topic: TOPIC, payload: "payload #{i}", partition: 0) }
   producer.flush
