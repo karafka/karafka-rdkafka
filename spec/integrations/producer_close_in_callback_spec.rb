@@ -87,5 +87,3 @@ assert(!delivery_producer.closed?, "producer must stay open after the rejected c
 
 delivery_producer.close
 assert(delivery_producer.closed?, "producer must close after the callback returns", hard: true)
-
-puts "OK: close from the statistics and delivery callbacks raised CloseInCallbackError"

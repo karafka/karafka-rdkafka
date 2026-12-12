@@ -107,5 +107,3 @@ assert(!rebalance_consumer.closed?, "consumer must stay open after the rejected 
 
 rebalance_consumer.close
 assert(rebalance_consumer.closed?, "consumer must close after the callback returns", hard: true)
-
-puts "OK: close from the statistics and rebalance callbacks raised CloseInCallbackError"
