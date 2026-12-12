@@ -652,7 +652,7 @@ module Rdkafka
     #   commit): the call it would wait for is below close on the stack and cannot drain.
     # @raise [RdkafkaError] When closing or destroying reported an error
     def close_native
-      raise Rdkafka::CloseInCallbackError if Thread.current[Rdkafka::Config::CALLBACK_CLIENT_KEY] == @name
+      raise Rdkafka::CloseInCallbackError if Rdkafka::Config.in_callback_of?(self)
 
       # Wait for in-flight calls on other threads to finish using the handle. The wait releases
       # `@access_mutex`, so those calls can decrement the counter, while `@closing` keeps new

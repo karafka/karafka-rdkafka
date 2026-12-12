@@ -1,6 +1,7 @@
 # Rdkafka Changelog
 
 ## 0.32.4 (Unreleased)
+- **[Breaking]** Raise `Rdkafka::CloseInCallbackError` from `Consumer#close` and `Producer#close` called from one of that client's own callbacks, instead of hanging (consumer) or raising `ThreadError` (producer), and leave the client open to close after the callback returns.
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
 - [Enhancement] Bump the bundled OpenSSL to `3.5.10` (LTS) for its security fixes. Ported from rdkafka-ruby (#1141).
 - [Enhancement] Build the bundled zstd with `-O3` in the glibc precompiled gems for faster zstd compression and decompression. Ported from rdkafka-ruby (#1147).
