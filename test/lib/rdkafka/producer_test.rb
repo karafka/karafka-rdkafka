@@ -116,6 +116,185 @@ describe Rdkafka::Producer do
     end
   end
 
+  describe "#produce with different topic configs for one topic" do
+    let(:other_topic) { TestTopics.create }
+    let(:error_message) { /Topic #{topic} was already used with a different topic config/ }
+
+    it "raises when a topic config follows the default one" do
+      producer.produce(topic: topic, payload: "payload").wait
+
+      error = assert_raises(Rdkafka::Config::ConfigError) do
+        producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
+      end
+
+      assert_match(error_message, error.message)
+    end
+
+    it "raises when the default topic config follows another one" do
+      producer.produce(topic: topic, payload: "payload", topic_config: { acks: 1 }).wait
+
+      error = assert_raises(Rdkafka::Config::ConfigError) do
+        producer.produce(topic: topic, payload: "payload")
+      end
+
+      assert_match(error_message, error.message)
+    end
+
+    it "raises when two different topic configs are used" do
+      producer.produce(topic: topic, payload: "payload", topic_config: { acks: 1 }).wait
+
+      error = assert_raises(Rdkafka::Config::ConfigError) do
+        producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
+      end
+
+      assert_match(error_message, error.message)
+    end
+
+    it "does not create a second topic handle when it raises" do
+      producer.produce(topic: topic, payload: "payload").wait
+
+      Rdkafka::Bindings.expects(:rd_kafka_topic_new).never
+
+      assert_raises(Rdkafka::Config::ConfigError) do
+        producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
+      end
+    end
+
+    it "raises when a topic config follows a partition count lookup" do
+      producer.partition_count(topic)
+
+      error = assert_raises(Rdkafka::Config::ConfigError) do
+        producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
+      end
+
+      assert_match(error_message, error.message)
+    end
+
+    it "raises when a topic config follows a metadata lookup" do
+      producer.metadata(topic)
+
+      error = assert_raises(Rdkafka::Config::ConfigError) do
+        producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
+      end
+
+      assert_match(error_message, error.message)
+    end
+
+    context "when the partition count lookup fails" do
+      before do
+        @original_cache = ::Rdkafka::Producer.partition_count_cache
+        topic
+        ::Rdkafka::Producer.partition_count_cache = Rdkafka::Producer::PartitionCountCache.new
+      end
+
+      after { ::Rdkafka::Producer.partition_count_cache = @original_cache }
+
+      it "raises when a topic config follows a lookup of a missing topic" do
+        ::Rdkafka::Metadata.stubs(:new).raises(Rdkafka::RdkafkaError.new(3))
+
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_PARTITION_UA, producer.partition_count(topic))
+
+        ::Rdkafka::Metadata.unstub(:new)
+
+        error = assert_raises(Rdkafka::Config::ConfigError) do
+          producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
+        end
+
+        assert_match(error_message, error.message)
+      end
+
+      it "raises when a topic config follows a lookup that timed out" do
+        ::Rdkafka::Metadata.stubs(:new)
+          .raises(Rdkafka::RdkafkaError.new(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__TIMED_OUT))
+
+        assert_raises(Rdkafka::Producer::PartitionCountError) do
+          producer.partition_count(topic)
+        end
+
+        ::Rdkafka::Metadata.unstub(:new)
+
+        error = assert_raises(Rdkafka::Config::ConfigError) do
+          producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 })
+        end
+
+        assert_match(error_message, error.message)
+      end
+    end
+
+    it "keeps the topic config when a metadata lookup follows it" do
+      producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 }).wait
+      producer.metadata(topic)
+
+      report = producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 }).wait
+
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID, report.offset)
+
+      error = assert_raises(Rdkafka::Config::ConfigError) do
+        producer.produce(topic: topic, payload: "payload")
+      end
+
+      assert_match(error_message, error.message)
+    end
+
+    it "keeps the topic config when a partition count lookup follows it" do
+      producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 }).wait
+      producer.partition_count(topic)
+
+      report = producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 }).wait
+
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID, report.offset)
+
+      error = assert_raises(Rdkafka::Config::ConfigError) do
+        producer.produce(topic: topic, payload: "payload")
+      end
+
+      assert_match(error_message, error.message)
+    end
+
+    it "accepts the same topic config again" do
+      producer.produce(topic: topic, payload: "payload", topic_config: { acks: 1 }).wait
+
+      report = producer.produce(topic: topic, payload: "payload", topic_config: { acks: 1 }).wait
+
+      assert_operator(report.offset, :>=, 0)
+    end
+
+    it "accepts different topic configs for different topics" do
+      producer.produce(topic: topic, payload: "payload").wait
+
+      report = producer.produce(topic: other_topic, payload: "payload", topic_config: { acks: 0 }).wait
+
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID, report.offset)
+    end
+
+    it "accepts a valid topic config after an invalid one was rejected" do
+      error = assert_raises(Rdkafka::Config::ConfigError) do
+        producer.produce(topic: topic, payload: "payload", topic_config: { invalid: "invalid" })
+      end
+
+      assert_match(/invalid/, error.message)
+
+      report = producer.produce(topic: topic, payload: "payload", topic_config: { acks: 1 }).wait
+
+      assert_operator(report.offset, :>=, 0)
+    end
+
+    it "accepts a different topic config in a new producer" do
+      producer.produce(topic: topic, payload: "payload").wait
+      producer.close
+
+      other_producer = rdkafka_producer_config.producer
+
+      begin
+        report = other_producer.produce(topic: topic, payload: "payload", topic_config: { acks: 0 }).wait
+
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_OFFSET_INVALID, report.offset)
+      ensure
+        other_producer.close
+      end
+    end
+  end
+
   context "delivery callback" do
     context "with a proc/lambda" do
       it "sets the callback" do
