@@ -17,6 +17,7 @@
 require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
@@ -44,6 +45,7 @@ missing_topic_name = "it-describe-topics-missing-#{SecureRandom.hex(6)}"
 
 begin
   admin.create_topic(topic_name, PARTITIONS, 1).wait(max_wait_timeout_ms: 15_000)
+  WaitForTopic.wait_for_topic(admin, topic_name, partitions: PARTITIONS)
 
   nodes = admin.describe_cluster.wait(max_wait_timeout_ms: 15_000).nodes
   report = describe_topics_settled(admin, topic_name, [topic_name, missing_topic_name])

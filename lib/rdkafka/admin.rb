@@ -1422,6 +1422,8 @@ module Rdkafka
     #
     # @param resources_with_configs [Array<Hash>] resources with the configs key that contains
     # name, value and the proper op_type to perform on this value.
+    # @param validate_only [Boolean] when true, the broker only validates the request and does not
+    #   apply the configs
     #
     # @return [IncrementalAlterConfigsHandle] Incremental alter configs handle that can be used to
     #   wait for the result of altering resources with their appropriate configs
@@ -1430,7 +1432,7 @@ module Rdkafka
     #
     # @note Several resources can be requested at one go, but only one broker at a time
     # @note The results won't contain altered values but only the altered resources
-    def incremental_alter_configs(resources_with_configs)
+    def incremental_alter_configs(resources_with_configs, validate_only: false)
       closed_admin_check(__method__)
 
       # Parse user input before allocating native resources or registering the handle, so a missing
@@ -1485,6 +1487,8 @@ module Rdkafka
         register_handle(handle)
         registered = true
         Rdkafka::Bindings.rd_kafka_AdminOptions_set_opaque(admin_options_ptr, handle.to_ptr)
+
+        set_admin_options(admin_options_ptr, validate_only: validate_only)
 
         parsed_resources.each do |resource_type, resource_name, configs|
           # First build the appropriate resource representation
