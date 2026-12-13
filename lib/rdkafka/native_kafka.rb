@@ -346,11 +346,8 @@ module Rdkafka
     # Closes the native Kafka handle and cleans up resources
     #
     # A GC finalizer can run this from a trap context, where no mutex can be taken and no condition
-    # variable can be waited on. There the handle is destroyed only if nothing is using it, because
-    # not destroying it is the worse failure: a librdkafka instance that is still running when Ruby
-    # exits takes the process down with it. A handle with a background polling thread cannot be
-    # released there at all, because stopping that thread means waiting for it, so this covers the
-    # handles that have none - a consumer.
+    # variable can be waited on. There an idle handle is destroyed at once, and any other one is
+    # closed on a new thread that the handler does not wait for.
     #
     # @param object_id [Integer, nil] optional object ID (unused, for finalizer compatibility)
     # @yield [FFI::Pointer] optional block to execute with the handle before it is destroyed
@@ -358,9 +355,6 @@ module Rdkafka
     def close(object_id = nil, &block)
       return if closed?
 
-      # A GC finalizer can run inside a signal trap handler, where every mutex raises
-      # `ThreadError`. Destroy the handle there when nothing is using it; when something is, run
-      # the full teardown on a thread the handler does not wait for.
       if self.class.trap_context?
         return nil if teardown_if_idle(&block)
 
@@ -451,9 +445,9 @@ module Rdkafka
     end
 
     # Destroys the handle without waiting for anything, for a caller that cannot block. It takes
-    # both mutexes only when they are free and leaves the handle alone when anything is using it,
-    # which leaks it but keeps the process alive, and leaves every flag as it found it so a later
-    # close from a thread that can wait still does the whole job.
+    # both mutexes only when they are free and returns false when anything is using it, leaving
+    # `#close` to hand the teardown to a thread that can wait. It leaves every flag as it found it
+    # so a later close still does the whole job.
     #
     # @yield [FFI::Pointer] optional block to execute with the handle before it is destroyed
     # @return [Boolean] whether the handle was destroyed
