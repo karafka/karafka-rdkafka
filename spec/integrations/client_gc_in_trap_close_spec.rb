@@ -12,6 +12,9 @@
 # - admin and consumer with nothing in flight: the native client is destroyed
 # - admin and consumer with a request in flight: the operation handle fails with `destroy`, so a
 #   waiting thread does not wait for its whole timeout
+# - a direct `close` of the producer and of the admin inside the handler: the native client is
+#   destroyed too; neither close raises there - the admin's handle bookkeeping defers itself when
+#   it cannot take the mutex
 #
 # The client is created in a thread that ends, so no live thread stack refers to it once the holder
 # is cleared: Ruby's GC scans thread stacks conservatively. A producer cannot be a scenario: its
@@ -151,6 +154,40 @@ unless defined?(JRUBY_VERSION)
           "#{scenario}: pending handle result after the GC in the trap handler"
         )
       end
+    end
+
+    Process.wait(pid)
+
+    assert_equal(0, $?.exitstatus, "#{scenario}: child exit status (signal #{$?.termsig})")
+  end
+
+  # A `close` called directly inside a trap handler must release the native client the same way.
+  # The admin's handle bookkeeping cannot take its mutex there and defers to a thread of its own,
+  # so no close raises.
+  DIRECT_CLOSE_SCENARIOS = {
+    producer: -> { Rdkafka::Config.new(BOOTSTRAP).producer },
+    admin: -> { Rdkafka::Config.new(BOOTSTRAP).admin }
+  }.freeze
+
+  DIRECT_CLOSE_SCENARIOS.each do |scenario, build|
+    NativeCallCounter.reset
+
+    pid = fork do
+      client = build.call
+
+      closed = nil
+
+      trap(SIGNAL) do
+        client.close
+        closed = true
+      end
+
+      Process.kill(SIGNAL, Process.pid)
+
+      destroyed = waited_until? { NativeCallCounter.count(:rd_kafka_destroy) == 1 }
+
+      assert_equal(true, closed, "#{scenario}: close in the trap handler raised")
+      assert(destroyed, "#{scenario}: native client not destroyed after close in the trap handler")
     end
 
     Process.wait(pid)

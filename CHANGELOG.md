@@ -10,7 +10,7 @@
 - [Fix] Stop `close` from hanging when a callback on the polling thread (a delivery report, the oauthbearer token refresh) uses the client while `close` runs.
 - [Fix] Fail with `destroy` a `Consumer#list_offsets` whose request is in flight at `Consumer#close` or when the consumer is garbage collected, instead of leaving `wait` on its handle blocked until its timeout. Ported from rdkafka-ruby (#1144, #1158).
 - [Fix] Fail with `destroy` admin operations whose request is in flight when the admin is garbage collected (e.g. `alter_consumer_group_offsets`), instead of leaving `wait` on their handles blocked until its timeout. Ported from rdkafka-ruby (#1158).
-- [Fix] Release the native client when an admin or consumer is garbage collected inside a signal `trap` handler, whether or not an operation is in flight, instead of leaving librdkafka running and segfaulting the process at exit. Ported from rdkafka-ruby (#1163).
+- [Fix] Release the native client when an admin or consumer is garbage collected inside a signal `trap` handler, whether or not an operation is in flight, or when `close` is called from one, instead of leaving librdkafka running and segfaulting the process at exit. Ported from rdkafka-ruby (#1163).
 - [Fix] Report a failed consumer close to `Rdkafka::Config.error_callback` also when another thread closes the consumer at the same time, instead of only logging `ClosedInnerError`. Ported from rdkafka-ruby (#1111).
 - [Fix] Keep `ShareConsumer#close` from hanging forever after a thread using the share consumer was killed, or after an interrupted call or a raising signal `trap` handler, except on MRI for calls from its owner thread (the first to use it, or the next one after that thread died).
 
