@@ -16,6 +16,8 @@
 # - a direct `close` of the producer and of the admin inside the handler: the native client is
 #   destroyed too; neither close raises there - the admin's handle bookkeeping defers itself when
 #   it cannot take the mutex
+# - the admin with a request in flight, closed in the handler: the handle fails with `destroy`
+#   too, from the deferred bookkeeping
 #
 # A collected client is created in a thread that ends, so no live thread stack refers to it once
 # the holder is cleared: Ruby's GC scans thread stacks conservatively. A producer cannot be a
@@ -193,4 +195,41 @@ unless defined?(JRUBY_VERSION)
 
     assert_equal(0, $?.exitstatus, "#{scenario}: child exit status (signal #{$?.termsig})")
   end
+
+  # An admin closed in a trap handler with a request in flight must also fail the operation it
+  # started: the handle bookkeeping defers to a thread when it cannot take the mutex there
+  pid = fork do
+    admin = nil
+
+    trap(SIGNAL) do
+      admin.close
+    end
+
+    MockCluster.run do |cluster|
+      cluster.create_topic(TOPIC, 1)
+      cluster.start_request_tracking
+      cluster.delay_requests(:offset_commit, DELAY_MS)
+
+      admin = cluster.config.admin
+      tpl = Rdkafka::Consumer::TopicPartitionList.new
+      tpl.add_topic_and_partitions_with_offsets(TOPIC, 0 => 1)
+      handle = admin.alter_consumer_group_offsets(GROUP_ID, tpl)
+      assert(cluster.wait_for_request(:offset_commit), "admin-close: no offset_commit request reached the mock cluster")
+
+      Process.kill(SIGNAL, Process.pid)
+
+      code = begin
+        handle.wait(max_wait_timeout_ms: WAIT_MS)
+        :resolved
+      rescue Rdkafka::RdkafkaError => error
+        error.code
+      end
+
+      assert_equal(:destroy, code, "admin-close: in-flight handle result after close in the trap handler")
+    end
+  end
+
+  Process.wait(pid)
+
+  assert_equal(0, $?.exitstatus, "admin-close: child exit status (signal #{$?.termsig})")
 end
