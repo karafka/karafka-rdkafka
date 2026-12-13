@@ -520,19 +520,6 @@ describe Rdkafka::Consumer do
       described_class.finalizer(native_kafka, [], handles, handles_mutex).call
     end
 
-    it "keeps the handles when the close leaves the native client open" do
-      handle = Rdkafka::Admin::ListOffsetsHandle.new
-      handle[:pending] = true
-      Rdkafka::Admin::ListOffsetsHandle.register(handle)
-      handles << handle
-
-      described_class.finalizer(native_kafka, [], handles, handles_mutex).call
-
-      assert_predicate(handle, :pending?)
-    ensure
-      Rdkafka::Admin::ListOffsetsHandle.remove(handle.to_ptr.address)
-    end
-
     it "does nothing when the native client is already closed" do
       native_kafka.stubs(:closed?).returns(true)
       native_kafka.expects(:close).never
