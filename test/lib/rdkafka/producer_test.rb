@@ -2157,6 +2157,17 @@ describe Rdkafka::Producer do
       assert_equal(3, iterations)
     end
 
+    it "raises CloseInCallbackError instead of hanging when close runs inside the user block" do
+      # The block only runs when a poll served events, so the stub makes the loop reach it.
+      Rdkafka::Bindings.stubs(:rd_kafka_poll_nb).returns(1, 0)
+
+      assert_raises(Rdkafka::CloseInCallbackError) do
+        producer.events_poll_nb_each { |_count| producer.close }
+      end
+
+      assert_same(false, producer.closed?, "the rejected close must leave the producer open")
+    end
+
     context "when producer is closed" do
       before { producer.close }
 

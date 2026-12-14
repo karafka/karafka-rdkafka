@@ -42,6 +42,7 @@ module Rdkafka
     include Helpers::OAuth
     include Helpers::MessageBuildError
     include Helpers::OwnerTracking
+    include Helpers::CallbackMarker
 
     # Mapping of friendly acknowledge types to their librdkafka enum values
     ACKNOWLEDGE_TYPES = {

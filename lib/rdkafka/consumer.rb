@@ -18,6 +18,7 @@ module Rdkafka
     include Helpers::ListOffsets
     include Helpers::HandleTracking
     include Helpers::MessageBuildError
+    include Helpers::CallbackMarker
 
     # Reason passed to the error callback when closing the consumer fails
     CLOSE_ERROR_REASON = "Consumer close failed"

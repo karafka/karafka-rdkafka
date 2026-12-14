@@ -21,10 +21,12 @@ module Rdkafka
     # the previous value afterwards. The consumer, producer and share consumer wrap the calls that
     # serve their callbacks in this - the statistics, error, OAuthBearer token refresh, rebalance,
     # offset commit and share acknowledgement commit callbacks, and for a producer the polling
-    # thread, `flush` and `events_poll_nb_each` - so a {Rdkafka::Consumer#close},
-    # {Rdkafka::Producer#close} or {Rdkafka::ShareConsumer#close} issued from inside one of that
-    # client's callbacks is rejected instead of hanging. Restoring matters because a callback can
-    # poll another handle and run that client's callback nested inside it.
+    # thread - so a {Rdkafka::Consumer#close}, {Rdkafka::Producer#close} or
+    # {Rdkafka::ShareConsumer#close} issued from inside one of that client's callbacks is rejected
+    # instead of hanging. Restoring matters because a callback can poll another handle and run that
+    # client's callback nested inside it. A producer's own `#flush` and `#events_poll_nb_each` use
+    # the cheaper per-client fiber marker of {Rdkafka::Helpers::CallbackMarker#with_callback_fiber}
+    # instead, because they run per poll on the producer poll loop.
     # @param client_name [String, nil] the librdkafka client name whose callback is running
     # @yield the callback body
     # @return [Object] the block's return value
@@ -38,13 +40,19 @@ module Rdkafka
     end
 
     class << self
-      # Whether the calling thread is inside one of `client`'s own callbacks, per the marker set by
-      # {.with_callback_client}. A client's `#close` uses it to fail fast when the call the callback
-      # sits in is below close on the stack and cannot finish while close waits.
+      # Whether the calling fiber is inside one of `client`'s own callbacks, per the two markers:
+      # the per-client fiber marker set by
+      # {Rdkafka::Helpers::CallbackMarker#with_callback_fiber} around the client's own calls, and
+      # the thread-local name marker ({CALLBACK_CLIENT_KEY}) set by {.with_callback_client} around
+      # the callbacks librdkafka dispatches by instance name. A client's `#close` uses it to fail
+      # fast when the call the callback sits in is below close on the stack and cannot finish while
+      # close waits.
       # @param client [Consumer, Producer, ShareConsumer] the client whose callbacks are checked
-      # @return [Boolean] true only while one of that client's callbacks is running on this thread
+      # @return [Boolean] true only while one of that client's callbacks is running on this fiber
       # @!visibility private
       def in_callback_of?(client)
+        return true if client.callback_fiber == Fiber.current
+
         name = Thread.current[CALLBACK_CLIENT_KEY]
         return false if name.nil?
 

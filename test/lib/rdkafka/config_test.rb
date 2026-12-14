@@ -516,12 +516,14 @@ describe Rdkafka::Config do
     let(:client) { Object.new }
 
     it "returns false when no callback is running and does not read the client name" do
+      client.expects(:callback_fiber).returns(nil)
       client.expects(:name).never
 
       assert_same(false, described_class.in_callback_of?(client))
     end
 
     it "returns false when the running callback belongs to another client" do
+      client.expects(:callback_fiber).returns(nil)
       client.expects(:name).returns("rdkafka#consumer-1")
       result = nil
 
@@ -533,6 +535,7 @@ describe Rdkafka::Config do
     end
 
     it "returns true while a callback of the client is running" do
+      client.expects(:callback_fiber).returns(nil)
       client.expects(:name).returns("rdkafka#consumer-1")
       result = nil
 
@@ -541,6 +544,21 @@ describe Rdkafka::Config do
       end
 
       assert_same(true, result)
+    end
+
+    it "returns true while the client's own call marks this fiber and does not read the name" do
+      client.expects(:callback_fiber).returns(Fiber.current)
+      client.expects(:name).never
+
+      assert_same(true, described_class.in_callback_of?(client))
+    end
+
+    it "returns false when the client marked another fiber and does not read the name" do
+      other_fiber = Fiber.new { Fiber.current }
+      client.expects(:callback_fiber).returns(other_fiber.resume)
+      client.expects(:name).never
+
+      assert_same(false, described_class.in_callback_of?(client))
     end
 
     it "restores the previous marker when a nested callback returns" do

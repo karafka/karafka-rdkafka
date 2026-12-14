@@ -7,6 +7,7 @@ module Rdkafka
     include Helpers::Time
     include Helpers::OAuth
     include Helpers::Metadata
+    include Helpers::CallbackMarker
 
     # @!visibility private
     @@partition_count_cache = PartitionCountCache.new
@@ -327,12 +328,10 @@ module Rdkafka
     def flush(timeout_ms = Defaults::PRODUCER_FLUSH_TIMEOUT_MS)
       closed_producer_check(__method__)
 
-      # librdkafka serves delivery reports inside the flush on this thread, so the marker covers
-      # the call. `#name` uses `with_inner`, so resolve it before taking the handle below.
-      client_name = name
-
+      # librdkafka serves delivery reports inside the flush on this fiber, so the marker covers
+      # the call.
       error = @native_kafka.with_inner do |inner|
-        response = Rdkafka::Config.with_callback_client(client_name) do
+        response = with_callback_fiber do
           Rdkafka::Bindings.rd_kafka_flush(inner, timeout_ms)
         end
         Rdkafka::RdkafkaError.build(response)
@@ -419,22 +418,22 @@ module Rdkafka
     #   end
     # @note This method runs inside `with_inner` and does not hold a lock while it loops.
     #   Other operations on the same client run concurrently. `close` waits until this
-    #   method returns.
+    #   method returns, so a `close` issued from the user block raises
+    #   {Rdkafka::CloseInCallbackError} instead of hanging.
     # @note This method is thread-safe as it uses @native_kafka.with_inner synchronization
     def events_poll_nb_each
       closed_producer_check(__method__)
 
-      # The marker covers each poll, which serves the delivery reports, but not the user block
-      # between polls. `#name` uses `with_inner`, so resolve it before taking the handle below.
-      client_name = name
-
+      # The marker covers the whole drain loop, so we set it once per call and not once per poll.
+      # It covers the user block too: a `close` from there could not finish anyway, because
+      # `#close` waits for this method to return, so the error replaces a hang.
       @native_kafka.with_inner do |inner|
-        loop do
-          count = Rdkafka::Config.with_callback_client(client_name) do
-            Rdkafka::Bindings.rd_kafka_poll_nb(inner, 0)
+        with_callback_fiber do
+          loop do
+            count = Rdkafka::Bindings.rd_kafka_poll_nb(inner, 0)
+            break if count.zero?
+            break if yield(count) == :stop
           end
-          break if count.zero?
-          break if yield(count) == :stop
         end
       end
     end
