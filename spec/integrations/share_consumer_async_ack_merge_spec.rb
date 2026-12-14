@@ -25,6 +25,7 @@ require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
 require_relative "support/share_group"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
@@ -39,6 +40,7 @@ def run_scenario(partitions)
 
   admin = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).admin
   admin.create_topic(topic, partitions, 1).wait(max_wait_timeout_ms: 15_000)
+  WaitForTopic.wait_for_topic(admin, topic, partitions: partitions)
   ShareGroup.start_from_earliest(admin, group)
   admin.close
 

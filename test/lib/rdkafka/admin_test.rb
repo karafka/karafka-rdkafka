@@ -900,6 +900,50 @@ describe Rdkafka::Admin do
       end
     end
 
+    context "with validate_only" do
+      let(:configs) do
+        admin
+          .describe_configs([{ resource_type: 2, resource_name: topic_name }])
+          .wait(max_wait_timeout_ms: 15_000)
+          .resources
+          .first
+          .configs
+          .to_h { |config| [config.name, config.value] }
+      end
+
+      it "expect to validate a valid change without applying it" do
+        results = admin
+          .incremental_alter_configs(
+            topic_resources_with("delete.retention.ms", "86400001", 0),
+            validate_only: true
+          )
+          .wait(max_wait_timeout_ms: 15_000)
+          .resources
+
+        assert_equal(1, results.size)
+        assert_equal(2, results.first.type)
+        assert_equal(topic_name, results.first.name)
+        # The config read can race the alter, thus we wait a bit
+        sleep(1)
+
+        assert_equal("86400000", configs.fetch("delete.retention.ms"))
+      end
+
+      it "expect to report an out of bounds value without applying it" do
+        error = assert_raises(Rdkafka::RdkafkaError) do
+          admin
+            .incremental_alter_configs(topic_resources_with("delete.retention.ms", "-10", 0), validate_only: true)
+            .wait(max_wait_timeout_ms: 15_000)
+        end
+
+        assert_match(/invalid_config/, error.message)
+        # The config read can race the alter, thus we wait a bit
+        sleep(1)
+
+        assert_equal("86400000", configs.fetch("delete.retention.ms"))
+      end
+    end
+
     context "when a config entry is rejected locally (invalid op_type)" do
       let(:resources_with_configs) { topic_resources_with("delete.retention.ms", "1000", 99) }
 

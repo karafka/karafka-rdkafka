@@ -23,6 +23,7 @@
 require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
+require_relative "support/wait_for_topic"
 
 TOPIC = "it-describe-configs-source-#{SecureRandom.hex(6)}"
 BROKER_CONFIG = "log.cleaner.delete.retention.ms"
@@ -55,6 +56,7 @@ broker_id = admin.describe_cluster.wait(max_wait_timeout_ms: 15_000).nodes.first
 
 begin
   admin.create_topic(TOPIC, 1, 1, "retention.ms" => "123456").wait(max_wait_timeout_ms: 15_000)
+  WaitForTopic.wait_for_topic(admin, TOPIC, partitions: 1)
   alter_broker_config(admin, broker_id, Rdkafka::Bindings::RD_KAFKA_ALTER_CONFIG_OP_TYPE_SET, "86400001")
 
   configs = nil
