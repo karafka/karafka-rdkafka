@@ -65,7 +65,7 @@ module Rdkafka
 
       tpl = Rdkafka::Consumer::TopicPartitionList.from_native_tpl(partitions_ptr).freeze
       begin
-        Rdkafka::Config.with_callback_client(Rdkafka::Bindings.rd_kafka_name(client_ptr)) do
+        Rdkafka::Config.with_callback_client(opaque.client_name) do
           case code
           when RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS
             opaque.call_on_partitions_assigned(tpl)
@@ -87,7 +87,7 @@ module Rdkafka
     # from the consumer close, on the thread that calls them
     OffsetCommitCallback = FFI::Function.new(
       :void, [:pointer, :int, :pointer, :pointer]
-    ) do |client_ptr, code, offsets_ptr, opaque_ptr|
+    ) do |_client_ptr, code, offsets_ptr, opaque_ptr|
       opaque = Rdkafka::Config.opaques[opaque_ptr.to_i]
       next unless opaque
 
@@ -112,7 +112,7 @@ module Rdkafka
         end
         tpl.freeze
 
-        Rdkafka::Config.with_callback_client(Rdkafka::Bindings.rd_kafka_name(client_ptr)) do
+        Rdkafka::Config.with_callback_client(opaque.client_name) do
           begin
             opaque.call_on_offsets_committed(error, tpl) if every
           rescue Exception => err

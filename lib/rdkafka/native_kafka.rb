@@ -72,21 +72,28 @@ module Rdkafka
         Rdkafka::Bindings.rd_kafka_poll(@inner, 0)
 
         if @run_polling_thread
+          client_name = Rdkafka::Bindings.rd_kafka_name(@inner)
+
           # Start thread to poll client for delivery callbacks, not used in consumer.
           @polling_thread = Thread.new do
-            loop do
-              @poll_mutex.synchronize do
-                Rdkafka::Bindings.rd_kafka_poll(@inner, @timeout_ms)
-              end
+            # Only this client's callbacks run on this thread, so the close-in-callback marker is
+            # set once for the thread's life rather than per callback: no fiber-local write per
+            # delivered message.
+            Rdkafka::Config.with_callback_client(client_name) do
+              loop do
+                @poll_mutex.synchronize do
+                  Rdkafka::Bindings.rd_kafka_poll(@inner, @timeout_ms)
+                end
 
-              # Exit thread if closing and the poll queue is empty
-              if Thread.current[:closing] && Rdkafka::Bindings.rd_kafka_outq_len(@inner) == 0
-                break
+                # Exit thread if closing and the poll queue is empty
+                if Thread.current[:closing] && Rdkafka::Bindings.rd_kafka_outq_len(@inner) == 0
+                  break
+                end
               end
             end
           end
 
-          @polling_thread.name = "rdkafka.native_kafka##{Rdkafka::Bindings.rd_kafka_name(@inner).gsub("rdkafka", "")}"
+          @polling_thread.name = "rdkafka.native_kafka##{client_name.gsub("rdkafka", "")}"
           @polling_thread.abort_on_exception = true
           @polling_thread[:closing] = false
         end

@@ -17,20 +17,11 @@
 require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
+require_relative "support/wait"
 require_relative "support/wait_for_topic"
 
 BOOTSTRAP = "127.0.0.1:9092"
 POLL_TIMEOUT = 20
-
-# Runs the block in a thread and fails the spec if it does not finish within `timeout` seconds. A
-# `close` that hangs (the bug this spec guards against) would otherwise block the process until the
-# CI job timeout with no exit code.
-def within(timeout)
-  thread = Thread.new { yield }
-  return if thread.join(timeout)
-
-  fail_spec("timed out after #{timeout}s: a close hung instead of raising CloseInCallbackError", hard: true)
-end
 
 # Close from the statistics callback.
 stats_consumer = Rdkafka::Config.new(

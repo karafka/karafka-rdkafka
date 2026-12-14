@@ -17,16 +17,11 @@
 require "rdkafka"
 require "securerandom"
 require_relative "support/assert"
+require_relative "support/wait"
 require_relative "support/wait_for_topic"
 
 BOOTSTRAP = "127.0.0.1:9092"
 WAIT_TIMEOUT = 20
-
-# Waits until the block returns a truthy value or the timeout passes
-def wait_until(timeout)
-  deadline = Time.now + timeout
-  sleep(0.05) until yield || Time.now > deadline
-end
 
 # Close from the statistics callback, served on the polling thread.
 stats_producer = Rdkafka::Config.new(
@@ -47,10 +42,9 @@ Rdkafka::Config.statistics_callback = lambda do |stats|
   end
 end
 
-wait_until(WAIT_TIMEOUT) { stats_outcome }
+wait_until("statistics callback to fire", timeout: WAIT_TIMEOUT) { stats_outcome }
 Rdkafka::Config.statistics_callback = nil
 
-assert(!stats_outcome.nil?, "statistics callback did not fire within #{WAIT_TIMEOUT}s", hard: true)
 assert_equal(Rdkafka::CloseInCallbackError, stats_outcome, "close from the statistics callback", hard: true)
 assert(!stats_producer.closed?, "producer must stay open after the rejected close", hard: true)
 
@@ -79,9 +73,8 @@ delivery_producer.delivery_callback = lambda do |_report, _handle|
 end
 delivery_producer.produce(topic: topic, payload: "close-in-callback")
 
-wait_until(WAIT_TIMEOUT) { delivery_outcome }
+wait_until("delivery callback to fire", timeout: WAIT_TIMEOUT) { delivery_outcome }
 
-assert(!delivery_outcome.nil?, "delivery callback did not fire within #{WAIT_TIMEOUT}s", hard: true)
 assert_equal(Rdkafka::CloseInCallbackError, delivery_outcome, "close from the delivery callback", hard: true)
 assert(!delivery_producer.closed?, "producer must stay open after the rejected close", hard: true)
 

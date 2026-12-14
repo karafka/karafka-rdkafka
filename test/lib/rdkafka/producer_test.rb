@@ -1538,6 +1538,43 @@ describe Rdkafka::Producer do
       producer&.close unless producer&.closed?
     end
 
+    it "raises CloseInCallbackError instead of hanging when close runs inside a delivery callback served by flush" do
+      producer = rdkafka_producer_config.producer(run_polling_thread: false)
+      outcome = nil
+
+      producer.delivery_callback = lambda do |_report, _handle|
+        next if outcome
+
+        begin
+          producer.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      producer.produce(topic: topic, payload: "close-in-callback")
+
+      poller = Thread.new do
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 20
+        while outcome.nil? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          producer.flush(1_000)
+          sleep(0.01)
+        end
+      end
+
+      refute_nil(poller.join(25), "close from the delivery callback must not hang")
+      assert_equal(Rdkafka::CloseInCallbackError, outcome)
+      assert_same(false, producer.closed?, "the rejected close must leave the producer open")
+
+      producer.close
+
+      assert_same(true, producer.closed?)
+    ensure
+      poller&.kill
+      producer&.close unless producer&.closed?
+    end
+
     it "closes a different producer from a callback (the client-name check)" do
       a = rdkafka_producer_config("statistics.interval.ms": 100).producer
       b = rdkafka_producer_config("statistics.interval.ms": 0).producer

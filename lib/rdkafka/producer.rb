@@ -327,8 +327,14 @@ module Rdkafka
     def flush(timeout_ms = Defaults::PRODUCER_FLUSH_TIMEOUT_MS)
       closed_producer_check(__method__)
 
+      # librdkafka serves delivery reports inside the flush on this thread, so the marker covers
+      # the call. `#name` uses `with_inner`, so resolve it before taking the handle below.
+      client_name = name
+
       error = @native_kafka.with_inner do |inner|
-        response = Rdkafka::Bindings.rd_kafka_flush(inner, timeout_ms)
+        response = Rdkafka::Config.with_callback_client(client_name) do
+          Rdkafka::Bindings.rd_kafka_flush(inner, timeout_ms)
+        end
         Rdkafka::RdkafkaError.build(response)
       end
 
@@ -418,9 +424,15 @@ module Rdkafka
     def events_poll_nb_each
       closed_producer_check(__method__)
 
+      # The marker covers each poll, which serves the delivery reports, but not the user block
+      # between polls. `#name` uses `with_inner`, so resolve it before taking the handle below.
+      client_name = name
+
       @native_kafka.with_inner do |inner|
         loop do
-          count = Rdkafka::Bindings.rd_kafka_poll_nb(inner, 0)
+          count = Rdkafka::Config.with_callback_client(client_name) do
+            Rdkafka::Bindings.rd_kafka_poll_nb(inner, 0)
+          end
           break if count.zero?
           break if yield(count) == :stop
         end
@@ -660,15 +672,13 @@ module Rdkafka
     def call_delivery_callback(delivery_report, delivery_handle)
       return unless @delivery_callback
 
-      Rdkafka::Config.with_callback_client(name) do
-        case @delivery_callback_arity
-        when 0
-          @delivery_callback.call
-        when 1
-          @delivery_callback.call(delivery_report)
-        else
-          @delivery_callback.call(delivery_report, delivery_handle)
-        end
+      case @delivery_callback_arity
+      when 0
+        @delivery_callback.call
+      when 1
+        @delivery_callback.call(delivery_report)
+      else
+        @delivery_callback.call(delivery_report, delivery_handle)
       end
     end
 
