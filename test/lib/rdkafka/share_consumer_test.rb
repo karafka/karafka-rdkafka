@@ -561,7 +561,7 @@ describe Rdkafka::ShareConsumer do
       refute_nil(poller.join(20), "close from the statistics callback must not hang")
       assert(b_fired, "the nested statistics callback of the other consumer did not fire")
       assert_equal(Rdkafka::CloseInCallbackError, outcome,
-                   "the close must stay rejected across the nested callback")
+        "the close must stay rejected across the nested callback")
       assert_same(false, a.closed?, "the rejected close must leave the consumer open")
     ensure
       Rdkafka::Config.statistics_callback = nil
