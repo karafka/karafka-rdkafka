@@ -123,6 +123,7 @@ module Rdkafka
       # no update is lost on Rubies without a GVL (JRuby)
       @operations_in_progress = 0
       setup_owner_tracking(true)
+      setup_callback_marker
 
       ObjectSpace.define_finalizer(self, self.class.finalizer(@state))
     end

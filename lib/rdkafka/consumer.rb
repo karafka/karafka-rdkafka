@@ -39,6 +39,7 @@ module Rdkafka
       # Set under the native access lock once `rd_kafka_consumer_close` ran
       @consumer_closed = false
       setup_handle_tracking
+      setup_callback_marker
       # Set lazily, assigned here so that the lazy setters do not add object shapes
       @name = nil
       @isolation_level = nil

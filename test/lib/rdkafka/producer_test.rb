@@ -1602,6 +1602,85 @@ describe Rdkafka::Producer do
       a&.close unless a&.closed?
       b&.close unless b&.closed?
     end
+
+    it "does not leave a stale mark when a flush and a drain overlap and the flush returns first" do
+      producer = rdkafka_producer_config(
+        "bootstrap.servers": "127.0.0.1:1",
+        "statistics.interval.ms": 50,
+        "message.timeout.ms": 60_000
+      ).producer(run_polling_thread: false)
+      name = producer.name
+      main = Thread.current
+      in_stats = Queue.new
+      release = Queue.new
+
+      # The statistics callback runs on the drainer thread inside `events_poll_nb_each` and keeps
+      # it there until the `flush` on the main thread has returned, so the drain returns last.
+      Rdkafka::Config.statistics_callback = lambda do |stats|
+        next unless Thread.current != main && stats["name"] == name && in_stats.empty?
+
+        in_stats << true
+        release.pop
+      end
+
+      producer.produce(topic: "close-in-callback-overlap", payload: "x")
+      # `events_poll_nb_each` returns once a poll drains empty, so keep draining until the
+      # statistics callback has caught the drainer inside one call.
+      drainer = Thread.new { producer.events_poll_nb_each { |_count| } while in_stats.empty? }
+      # No broker is reachable, so the flush times out while the drain is held in the callback
+      producer.flush(600)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 20
+      sleep(0.05) while in_stats.empty? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+
+      refute_empty(in_stats, "the statistics callback must run on the drainer thread")
+      release << true
+
+      refute_nil(drainer.join(30), "the drain must return once the statistics callback may finish")
+
+      producer.purge
+      producer.close
+
+      assert_same(true, producer.closed?, "a plain close after both calls returned must succeed")
+    ensure
+      Rdkafka::Config.statistics_callback = nil
+      drainer&.kill
+      unless producer&.closed?
+        producer&.purge
+        producer&.close
+      end
+    end
+
+    it "raises CloseInCallbackError when close runs after a nested marked call inside events_poll_nb_each" do
+      producer = rdkafka_producer_config.producer(run_polling_thread: false)
+      outcome = nil
+
+      producer.produce(topic: topic, payload: "close-in-callback-nested")
+
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 20
+      while outcome.nil? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+        producer.events_poll_nb_each do |_count|
+          # The nested marked call must not clear the outer mark when it returns
+          producer.flush(0)
+          begin
+            producer.close
+            outcome = :closed
+          rescue => e
+            outcome = e.class
+          end
+          :stop
+        end
+        sleep(0.01)
+      end
+
+      assert_equal(Rdkafka::CloseInCallbackError, outcome)
+      assert_same(false, producer.closed?, "the rejected close must leave the producer open")
+
+      producer.close
+
+      assert_same(true, producer.closed?)
+    ensure
+      producer&.close unless producer&.closed?
+    end
   end
 
   describe "with active statistics callback" do

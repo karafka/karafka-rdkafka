@@ -51,7 +51,7 @@ module Rdkafka
       # @return [Boolean] true only while one of that client's callbacks is running on this fiber
       # @!visibility private
       def in_callback_of?(client)
-        return true if client.callback_fiber == Fiber.current
+        return true if client.callback_fiber?
 
         name = Thread.current[CALLBACK_CLIENT_KEY]
         return false if name.nil?

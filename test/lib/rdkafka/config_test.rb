@@ -514,16 +514,27 @@ describe Rdkafka::Config do
 
   describe ".in_callback_of?" do
     let(:client) { Object.new }
+    let(:marker_host) do
+      Class.new do
+        include Rdkafka::Helpers::CallbackMarker
+
+        public :callback_fiber?, :with_callback_fiber
+
+        def initialize
+          setup_callback_marker
+        end
+      end.new
+    end
 
     it "returns false when no callback is running and does not read the client name" do
-      client.expects(:callback_fiber).returns(nil)
+      client.expects(:callback_fiber?).returns(false)
       client.expects(:name).never
 
       assert_same(false, described_class.in_callback_of?(client))
     end
 
     it "returns false when the running callback belongs to another client" do
-      client.expects(:callback_fiber).returns(nil)
+      client.expects(:callback_fiber?).returns(false)
       client.expects(:name).returns("rdkafka#consumer-1")
       result = nil
 
@@ -535,7 +546,7 @@ describe Rdkafka::Config do
     end
 
     it "returns true while a callback of the client is running" do
-      client.expects(:callback_fiber).returns(nil)
+      client.expects(:callback_fiber?).returns(false)
       client.expects(:name).returns("rdkafka#consumer-1")
       result = nil
 
@@ -547,18 +558,18 @@ describe Rdkafka::Config do
     end
 
     it "returns true while the client's own call marks this fiber and does not read the name" do
-      client.expects(:callback_fiber).returns(Fiber.current)
-      client.expects(:name).never
+      result = nil
 
-      assert_same(true, described_class.in_callback_of?(client))
+      marker_host.with_callback_fiber { result = described_class.in_callback_of?(marker_host) }
+
+      assert_same(true, result)
     end
 
     it "returns false when the client marked another fiber and does not read the name" do
-      other_fiber = Fiber.new { Fiber.current }
-      client.expects(:callback_fiber).returns(other_fiber.resume)
-      client.expects(:name).never
+      other = Fiber.new { marker_host.with_callback_fiber { Fiber.yield } }
+      other.resume
 
-      assert_same(false, described_class.in_callback_of?(client))
+      assert_same(false, described_class.in_callback_of?(marker_host))
     end
 
     it "restores the previous marker when a nested callback returns" do

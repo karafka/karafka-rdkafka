@@ -123,6 +123,7 @@ module Rdkafka
       @topics_mutex = Mutex.new
       @native_kafka = native_kafka
       @partitioner = partitioner || "consistent_random"
+      setup_callback_marker
 
       # Makes sure, that native kafka gets closed before it gets GCed by Ruby
       ObjectSpace.define_finalizer(self, native_kafka.finalizer)
