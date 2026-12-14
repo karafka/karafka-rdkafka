@@ -1,8 +1,9 @@
 # frozen_string_literal: true
 
 # This integration test verifies that the admin create and delete calls accept the
-# `validate_only:`, `operation_timeout_ms:` and `request_timeout_ms:` keyword options, and that a
-# topic config given as a hash without braces still works next to them.
+# `validate_only:`, `operation_timeout_ms:` and `request_timeout_ms:` keyword options, that
+# `incremental_alter_configs` accepts `validate_only:`, and that a topic config given as a hash
+# without braces still works next to them.
 #
 # Requires a running Kafka broker at localhost:9092.
 #
@@ -10,6 +11,7 @@
 # - `create_topic(..., validate_only: true)` succeeds and creates no topic
 # - `create_topic(name, 1, 1, "cleanup.policy" => "compact")` (no braces) applies the config
 # - `create_partitions(..., validate_only: true)` leaves the partition count unchanged
+# - `incremental_alter_configs(..., validate_only: true)` leaves the topic config unchanged
 # - `create_partitions` and `delete_topic` with both timeouts succeed
 # - an out of range timeout raises `invalid_arg` before anything is sent
 # - against an unreachable broker, `request_timeout_ms` fails the request long before the
@@ -85,6 +87,30 @@ begin
   sleep(1)
   unless wait_for_partition_count(admin, topic_name, 1)
     fail_spec("validate_only create_partitions changed the partition count to #{partition_count(admin, topic_name)}")
+  end
+
+  admin
+    .incremental_alter_configs(
+      [
+        {
+          resource_type: 2,
+          resource_name: topic_name,
+          configs: [{ name: "cleanup.policy", value: "delete", op_type: 0 }]
+        }
+      ],
+      validate_only: true
+    )
+    .wait(max_wait_timeout_ms: WAIT_MS)
+  sleep(1)
+  cleanup_policy = admin
+    .describe_configs([{ resource_type: 2, resource_name: topic_name }])
+    .wait(max_wait_timeout_ms: WAIT_MS)
+    .resources
+    .first
+    .configs
+    .find { |config| config.name == "cleanup.policy" }
+  unless cleanup_policy && cleanup_policy.value == "compact"
+    fail_spec("validate_only incremental_alter_configs changed cleanup.policy to #{cleanup_policy&.value.inspect}")
   end
 
   admin

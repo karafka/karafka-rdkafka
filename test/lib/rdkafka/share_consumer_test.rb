@@ -451,6 +451,43 @@ describe Rdkafka::ShareConsumer do
       consumer&.close unless consumer&.closed?
     end
 
+    it "lets the polling thread close after the statistics callback raises" do
+      # The trampoline rescues and logs a raising callback, so the marker must be restored on the
+      # raise path too: a later close from the same thread must not be rejected.
+      consumer = rdkafka_share_consumer_config("statistics.interval.ms": 100).share_consumer
+      name = consumer.name
+      fired = false
+      outcome = nil
+
+      Rdkafka::Config.statistics_callback = lambda do |stats|
+        next if fired || stats["name"] != name
+
+        fired = true
+        raise "boom from the statistics callback"
+      end
+
+      poller = Thread.new do
+        50.times do
+          consumer.events_poll(100)
+          break if fired
+        end
+        begin
+          consumer.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      refute_nil(poller.join(20), "the polling thread must not hang")
+      assert(fired, "the statistics callback did not fire")
+      assert_equal(:closed, outcome, "the polling thread must be able to close after a raising callback")
+    ensure
+      Rdkafka::Config.statistics_callback = nil
+      poller&.kill
+      consumer&.close unless consumer&.closed?
+    end
+
     it "closes a different idle consumer from a callback (the client-name check)" do
       a = rdkafka_share_consumer_config("statistics.interval.ms": 100).share_consumer
       b = rdkafka_share_consumer_config("statistics.interval.ms": 100).share_consumer
@@ -478,6 +515,54 @@ describe Rdkafka::ShareConsumer do
       refute_nil(poller.join(20), "closing another consumer from a callback must not hang")
       assert_equal(:closed, outcome, "closing a different consumer from a callback must succeed")
       assert_same(true, b.closed?)
+    ensure
+      Rdkafka::Config.statistics_callback = nil
+      poller&.kill
+      a&.close unless a&.closed?
+      b&.close unless b&.closed?
+    end
+
+    it "raises CloseInCallbackError when close runs inside a statistics callback that polled another consumer" do
+      # B's callback fires nested inside A's. The marker must be restored to A's name, not cleared:
+      # clearing it would let A's own close wait for the events_poll it sits inside, forever.
+      a = rdkafka_share_consumer_config("statistics.interval.ms": 100).share_consumer
+      b = rdkafka_share_consumer_config("statistics.interval.ms": 100).share_consumer
+      a_name = a.name
+      b_name = b.name
+      b_fired = false
+      outcome = nil
+
+      Rdkafka::Config.statistics_callback = lambda do |stats|
+        if stats["name"] == b_name
+          b_fired = true
+          next
+        end
+        next if outcome || stats["name"] != a_name
+
+        20.times do
+          b.events_poll(100)
+          break if b_fired
+        end
+        begin
+          a.close
+          outcome = :closed
+        rescue => e
+          outcome = e.class
+        end
+      end
+
+      poller = Thread.new do
+        50.times do
+          break if outcome
+          a.events_poll(100)
+        end
+      end
+
+      refute_nil(poller.join(20), "close from the statistics callback must not hang")
+      assert(b_fired, "the nested statistics callback of the other consumer did not fire")
+      assert_equal(Rdkafka::CloseInCallbackError, outcome,
+        "the close must stay rejected across the nested callback")
+      assert_same(false, a.closed?, "the rejected close must leave the consumer open")
     ensure
       Rdkafka::Config.statistics_callback = nil
       poller&.kill
