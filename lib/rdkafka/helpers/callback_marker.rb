@@ -71,25 +71,34 @@ module Rdkafka
         @callback_fibers_mutex.synchronize { @callback_fibers.include?(Fiber.current) }
       end
 
-      # Non-MRI variant of {#with_callback_fiber}, locking each Array op.
+      # Non-MRI variant of {#with_callback_fiber}, locking each Array op. The nested check and the
+      # insert need not be atomic: only this fiber ever inserts its own entry, and a fiber cannot
+      # run two marked calls at once. Like the MRI body, the insert sits inside the begin, so an
+      # async raise cannot leave the fiber behind; a raise before the insert makes the ensure
+      # delete a missing entry, which is a no-op.
       #
       # @yield the block to run while the fiber is marked
       # @return [Object] the block's return value
       # @!visibility private
       def slow_with_callback_fiber
         fiber = Fiber.current
-        nested = @callback_fibers_mutex.synchronize do
-          next true if @callback_fibers.include?(fiber)
-
-          @callback_fibers << fiber
-          false
-        end
+        nested = @callback_fibers_mutex.synchronize { @callback_fibers.include?(fiber) }
         return yield if nested
 
         begin
+          @callback_fibers_mutex.synchronize { @callback_fibers << fiber }
           yield
         ensure
-          @callback_fibers_mutex.synchronize { @callback_fibers.delete(fiber) }
+          begin
+            @callback_fibers_mutex.synchronize { @callback_fibers.delete(fiber) }
+          rescue Exception
+            # Without a GVL a pending async raise can be delivered as the cleanup synchronize
+            # starts and skip its block, leaving the fiber marked. The raise has been delivered
+            # by the time this runs, so a second synchronize completes the cleanup before the
+            # raise goes on to propagate.
+            @callback_fibers_mutex.synchronize { @callback_fibers.delete(fiber) }
+            raise
+          end
         end
       end
 

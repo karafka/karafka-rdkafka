@@ -57,6 +57,7 @@ Lint/RescueException:
     - lib/rdkafka/consumer.rb
     - lib/rdkafka/producer.rb
     - lib/rdkafka/consumer/topic_partition_list.rb
+    - lib/rdkafka/helpers/callback_marker.rb
     - lib/rdkafka/helpers/list_offsets.rb
     - lib/rdkafka/share_consumer.rb
 

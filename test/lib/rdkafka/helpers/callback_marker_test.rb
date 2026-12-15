@@ -1,6 +1,14 @@
 # frozen_string_literal: true
 
 describe Rdkafka::Helpers::CallbackMarker do
+  # An Array that raises right after the insert, standing in for an async raise delivered between
+  # the insert of a marked call and its body
+  InsertRaisingList = Class.new(Array) do
+    def <<(_fiber)
+      super
+      raise Interrupt, "async raise right after the insert"
+    end
+  end
   let(:host_class) do
     Class.new do
       include Rdkafka::Helpers::CallbackMarker
@@ -14,6 +22,52 @@ describe Rdkafka::Helpers::CallbackMarker do
   end
 
   let(:host) { host_class.new }
+
+  # A host whose marker list raises right after the insert, standing in for an async raise
+  # (Thread#raise, Timeout) delivered between the insert and the marked call's body.
+  let(:raising_host_class) do
+    Class.new do
+      include Rdkafka::Helpers::CallbackMarker
+
+      public :callback_fiber?, :with_callback_fiber, :slow_with_callback_fiber
+
+      def initialize
+        setup_callback_marker
+        @callback_fibers = InsertRaisingList.new
+      end
+    end
+  end
+
+  let(:raising_host) { raising_host_class.new }
+
+  # A stand-in mutex that raises as the third synchronize starts, the way a Ruby without a GVL
+  # delivers a pending async raise at a block entry. In the locked variant the third synchronize
+  # is the cleanup one.
+  CleanupRaisingMutex = Class.new do
+    def initialize
+      @calls = 0
+    end
+
+    def synchronize
+      @calls += 1
+      raise Interrupt, "async raise at the cleanup lock" if @calls == 3
+
+      yield
+    end
+  end
+
+  let(:cleanup_raising_host_class) do
+    Class.new do
+      include Rdkafka::Helpers::CallbackMarker
+
+      public :callback_fiber?, :slow_with_callback_fiber
+
+      def initialize
+        setup_callback_marker
+        @callback_fibers_mutex = CleanupRaisingMutex.new
+      end
+    end
+  end
 
   it "marks the calling fiber for the duration of the call" do
     refute_predicate(host, :callback_fiber?)
@@ -108,5 +162,25 @@ describe Rdkafka::Helpers::CallbackMarker do
     refute(after_a, "the fiber of the call that returned first must not stay marked")
     refute(after_b, "the fiber of the call that returned last must not stay marked")
     refute_predicate(host, :callback_fiber?)
+  end
+
+  it "clears the mark when an async raise lands right after the insert" do
+    assert_raises(Interrupt) { raising_host.with_callback_fiber { :work } }
+
+    refute_predicate(raising_host, :callback_fiber?, "the insert must sit inside the begin")
+  end
+
+  it "clears the mark when an async raise lands right after the locked insert" do
+    assert_raises(Interrupt) { raising_host.slow_with_callback_fiber { :work } }
+
+    refute_predicate(raising_host, :callback_fiber?, "the locked insert must sit inside the begin")
+  end
+
+  it "clears the mark when an async raise lands as the cleanup lock is taken" do
+    host = cleanup_raising_host_class.new
+
+    assert_raises(Interrupt) { host.slow_with_callback_fiber { :work } }
+
+    refute_predicate(host, :callback_fiber?, "the cleanup must complete after a raise at its lock")
   end
 end
