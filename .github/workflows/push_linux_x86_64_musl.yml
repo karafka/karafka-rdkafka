@@ -16,7 +16,7 @@ jobs:
     environment: deployment
     container:
       # Same as CI, we build on the oldest possible for ABI compatibility
-      image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf # renovate: ignore
+      image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc # renovate: ignore
     steps:
       - name: Install dependencies
         run: |
@@ -67,7 +67,7 @@ jobs:
           path: ext/
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '4.0.10'
           bundler-cache: false
