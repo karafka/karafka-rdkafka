@@ -59,7 +59,28 @@ module Rdkafka
       setup_handle_tracking
 
       # Makes sure, that native kafka gets closed before it gets GCed by Ruby
-      ObjectSpace.define_finalizer(self, native_kafka.finalizer)
+      ObjectSpace.define_finalizer(self, self.class.finalizer(native_kafka, @handles, @handles_mutex))
+    end
+
+    class << self
+      # Builds the GC finalizer for an admin. It mirrors {#close}: destroy the native client, then
+      # fail the operations still unresolved, so a thread waiting on one of their handles returns.
+      #
+      # @private
+      # @param native_kafka [NativeKafka] the wrapped native client
+      # @param handles [Array<AbstractHandle>] tracked handles of the admin
+      # @param handles_mutex [Mutex] lock guarding `handles`
+      # @return [Proc] finalizer proc that must not reference the admin instance
+      def finalizer(native_kafka, handles, handles_mutex)
+        proc do
+          next if native_kafka.closed?
+
+          native_kafka.close
+          # In a trap context the close can leave a busy native client open, and its operations
+          # can still be resolved
+          Helpers::HandleTracking.fail_unresolved(handles, handles_mutex) if native_kafka.closed?
+        end
+      end
     end
 
     # Starts the native Kafka polling thread and kicks off the init polling
@@ -1400,6 +1421,8 @@ module Rdkafka
     #
     # @param resources_with_configs [Array<Hash>] resources with the configs key that contains
     # name, value and the proper op_type to perform on this value.
+    # @param validate_only [Boolean] when true, the broker only validates the request and does not
+    #   apply the configs
     #
     # @return [IncrementalAlterConfigsHandle] Incremental alter configs handle that can be used to
     #   wait for the result of altering resources with their appropriate configs
@@ -1408,7 +1431,7 @@ module Rdkafka
     #
     # @note Several resources can be requested at one go, but only one broker at a time
     # @note The results won't contain altered values but only the altered resources
-    def incremental_alter_configs(resources_with_configs)
+    def incremental_alter_configs(resources_with_configs, validate_only: false)
       closed_admin_check(__method__)
 
       # Parse user input before allocating native resources or registering the handle, so a missing
@@ -1463,6 +1486,8 @@ module Rdkafka
         register_handle(handle)
         registered = true
         Rdkafka::Bindings.rd_kafka_AdminOptions_set_opaque(admin_options_ptr, handle.to_ptr)
+
+        set_admin_options(admin_options_ptr, validate_only: validate_only)
 
         parsed_resources.each do |resource_type, resource_name, configs|
           # First build the appropriate resource representation

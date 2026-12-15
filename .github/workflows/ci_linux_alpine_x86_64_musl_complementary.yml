@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # Similar to GNU, we build on the oldest for ABI compatibility
-      image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf # renovate: ignore
+      image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc # renovate: ignore
     steps:
       - name: Install dependencies
         run: |
@@ -203,10 +203,7 @@ jobs:
               openssl version && \
               apk list --installed | grep -E "(openssl|cyrus-sasl|zstd|zlib)" && \
               echo "=== Running Integration Specs (Compiled) ===" && \
-              for file in $(ls spec/integrations/*_spec.rb); do \
-                echo "Running $file with Ruby ${{ matrix.ruby }} on Alpine ${{ matrix.alpine_version }}"; \
-                bundle exec ruby "$file" || exit 1; \
-              done'
+              bin/integrations'
 
   specs_precompiled:
     timeout-minutes: 60
@@ -301,10 +298,7 @@ jobs:
               bundle install && \
               apk list --installed | grep -E "(openssl|cyrus-sasl|zstd|zlib)" && \
               echo "=== Running Integration Specs (Precompiled) ===" && \
-              for file in $(ls spec/integrations/*_spec.rb); do \
-                echo "Running $file with Ruby ${{ matrix.ruby }} (precompiled)"; \
-                bundle exec ruby "$file" || exit 1; \
-              done'
+              bin/integrations'
 
   ci-success:
     name: CI Linux Complementary Alpine x86_64 musl Success

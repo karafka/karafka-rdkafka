@@ -72,8 +72,6 @@ jobs:
     timeout-minutes: 60
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    # JRuby is non-blocking: a failing JRuby job shows red but does not fail the workflow
-    continue-on-error: ${{ matrix.continue-on-error || false }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,8 +85,6 @@ jobs:
         include:
           - ruby: '3.4'
             coverage: 'true'
-          - ruby: 'jruby-10.0'
-            continue-on-error: true
     runs-on: ubuntu-${{ matrix.ubuntu-version }}-arm
     steps:
       - name: Disable needrestart
@@ -101,7 +97,7 @@ jobs:
         if: contains(matrix.ruby, 'preview')
         run: rm -f Gemfile.lock
       - name: Set up Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: ${{matrix.ruby}}
           bundler-cache: false
@@ -262,7 +258,7 @@ jobs:
           name: librdkafka-precompiled-linux
           path: ext/
       - name: Set up Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: false

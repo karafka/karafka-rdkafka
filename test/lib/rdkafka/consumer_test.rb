@@ -492,6 +492,8 @@ describe Rdkafka::Consumer do
       end.new
     end
     let(:producer) { consumer }
+    let(:handles) { [] }
+    let(:handles_mutex) { Mutex.new }
 
     before do
       native_kafka.stubs(:closed?).returns(false)
@@ -508,21 +510,34 @@ describe Rdkafka::Consumer do
       Rdkafka::Bindings.expects(:rd_kafka_queue_destroy).with(queue)
       native_kafka.expects(:close).yields(inner)
 
-      described_class.finalizer(native_kafka, [queue]).call
+      described_class.finalizer(native_kafka, [queue], handles, handles_mutex).call
     end
 
     it "does not destroy a queue that was never created" do
       Rdkafka::Bindings.expects(:rd_kafka_queue_destroy).never
       native_kafka.expects(:close).yields(inner)
 
-      described_class.finalizer(native_kafka, []).call
+      described_class.finalizer(native_kafka, [], handles, handles_mutex).call
+    end
+
+    it "keeps the handles when the close leaves the native client open" do
+      handle = Rdkafka::Admin::ListOffsetsHandle.new
+      handle[:pending] = true
+      Rdkafka::Admin::ListOffsetsHandle.register(handle)
+      handles << handle
+
+      described_class.finalizer(native_kafka, [], handles, handles_mutex).call
+
+      assert_predicate(handle, :pending?)
+    ensure
+      Rdkafka::Admin::ListOffsetsHandle.remove(handle.to_ptr.address)
     end
 
     it "does nothing when the native client is already closed" do
       native_kafka.stubs(:closed?).returns(true)
       native_kafka.expects(:close).never
 
-      described_class.finalizer(native_kafka, [FFI::MemoryPointer.new(:int)]).call
+      described_class.finalizer(native_kafka, [FFI::MemoryPointer.new(:int)], handles, handles_mutex).call
     end
 
     context "when closing the consumer fails" do
@@ -552,7 +567,7 @@ describe Rdkafka::Consumer do
           errors << error
         end
 
-        described_class.finalizer(recording_native_kafka, [FFI::MemoryPointer.new(:int)]).call
+        described_class.finalizer(recording_native_kafka, [FFI::MemoryPointer.new(:int)], handles, handles_mutex).call
 
         assert_equal([:closing, :reported, :destroyed], order)
         assert_equal(1, errors.size)
@@ -574,7 +589,7 @@ describe Rdkafka::Consumer do
         end
         stub_const("Rdkafka::Bindings::ErrorCallback", two_arity_callback)
 
-        described_class.finalizer(native_kafka, []).call
+        described_class.finalizer(native_kafka, [], handles, handles_mutex).call
 
         assert_equal(1, received.size)
         assert_equal("rdkafka#consumer-1", received.first[0])
@@ -587,7 +602,7 @@ describe Rdkafka::Consumer do
         Rdkafka::Config.logger.expects(:error).with(regexp_matches(/callback failure/))
         native_kafka.expects(:close).yields(inner)
 
-        described_class.finalizer(native_kafka, []).call
+        described_class.finalizer(native_kafka, [], handles, handles_mutex).call
       end
 
       it "reports the underlying fatal error of a fatally-errored consumer" do
@@ -598,7 +613,7 @@ describe Rdkafka::Consumer do
           error_string: "test fatal error"
         )
 
-        described_class.finalizer(native_kafka, []).call
+        described_class.finalizer(native_kafka, [], handles, handles_mutex).call
 
         assert_equal(1, errors.size)
         assert_same(true, errors.first.fatal?)
@@ -609,7 +624,7 @@ describe Rdkafka::Consumer do
       it "does not raise without an error callback" do
         native_kafka.expects(:close).yields(inner)
 
-        described_class.finalizer(native_kafka, []).call
+        described_class.finalizer(native_kafka, [], handles, handles_mutex).call
       end
     end
 
@@ -619,7 +634,7 @@ describe Rdkafka::Consumer do
       Rdkafka::Bindings::ErrorCallback.expects(:call).never
       Rdkafka::Config.logger.expects(:error).never
 
-      described_class.finalizer(native_kafka, []).call
+      described_class.finalizer(native_kafka, [], handles, handles_mutex).call
 
       assert_empty(errors)
     end
@@ -791,17 +806,20 @@ describe Rdkafka::Consumer do
           end
         end
 
-        # Lets the late closer finish before the first one closes the native client
+        # Lets the late closer finish once the first one leaves the access lock, before it closes
+        # the native client. Not from `report_close_error`, which runs under that lock
         late_closer_wait = Module.new do
-          define_method(:report_close_error) do |*args|
-            closers.first.join if state[:active]
+          define_method(:synchronize_unless_closed) do |*args, &block|
+            result = super(*args, &block)
+            closers.first&.join if state[:active] && !Thread.current.equal?(closers.first)
 
-            super(*args)
+            result
           end
         end
 
         Rdkafka::Bindings.singleton_class.prepend(close_counter)
-        described_class.singleton_class.prepend(late_closer_wait)
+        # On this consumer's handle only, so no other test sees it
+        current_consumer.instance_variable_get(:@native_kafka).singleton_class.prepend(late_closer_wait)
       end
 
       after { close_state[:active] = false }
@@ -1443,6 +1461,37 @@ describe Rdkafka::Consumer do
 
         error = assert_raises(Rdkafka::RdkafkaError) { handle.wait(max_wait_timeout_ms: 2_000) }
 
+        assert_equal(:destroy, error.code)
+      end
+
+      it "fails its handle with destroy when the consumer is garbage collected" do
+        finalizer = nil
+        ObjectSpace.stubs(:define_finalizer).with do |object, callable|
+          finalizer = callable if object.is_a?(described_class)
+          true
+        end
+
+        handle = consumer.list_offsets({ topic => [{ partition: 0, offset: :latest }] })
+        finalizer.call(consumer.object_id)
+
+        error = assert_raises(Rdkafka::RdkafkaError) { handle.wait(max_wait_timeout_ms: 2_000) }
+        assert_equal(:destroy, error.code)
+      end
+
+      it "fails its handle with destroy when the consumer is garbage collected in a trap context" do
+        skip "Depends on MRI's trap-context blocking restriction" if defined?(JRUBY_VERSION)
+
+        finalizer = nil
+        ObjectSpace.stubs(:define_finalizer).with do |object, callable|
+          finalizer = callable if object.is_a?(described_class)
+          true
+        end
+
+        handle = consumer.list_offsets({ topic => [{ partition: 0, offset: :latest }] })
+
+        assert_equal(:ok, in_trap_context { finalizer.call(consumer.object_id) })
+
+        error = assert_raises(Rdkafka::RdkafkaError) { handle.wait(max_wait_timeout_ms: 2_000) }
         assert_equal(:destroy, error.code)
       end
     end
@@ -2694,48 +2743,46 @@ describe Rdkafka::Consumer do
       consumer.subscribe(topic)
       wait_for_assignment(consumer)
 
+      messages_count = 60
       messages_consumed = 0
       start_time = Time.now
       # `let` is not thread-safe, so the producer is built before the thread uses it
       producer
 
-      # Producer thread - sends message every second
+      # A fixed count, so a slow delivery on a loaded runner cannot lower the total. Sends are
+      # paced against the start time to keep production spread over the 60 seconds
       @producer_thread = Thread.new do
-        counter = 0
-        while !@stop_producing && Time.now - start_time < 60
+        messages_count.times do |counter|
+          break if @stop_producing
+
           producer.produce(
             topic: topic,
             payload: "payload #{counter}",
             key: "key #{counter}",
             partition: 0
           ).wait
-          counter += 1
-          sleep(1)
+
+          delay = start_time + counter + 1 - Time.now
+          sleep(delay) if delay.positive?
         end
       end
 
-      # Consumer loop. Keep polling until the producer is done AND the backlog is drained, so a
-      # slow rebalance or a slow broker does not clip the tail of messages produced near the 60s
-      # mark (which previously landed just under the threshold on loaded runners). Bounded well
-      # above 60s so a genuinely broken consumer still fails fast instead of hanging.
-      drain_deadline = start_time + 90
-      loop do
+      # Bounded above 60s so a broken consumer fails instead of hanging
+      drain_deadline = start_time + 80
+      while messages_consumed < messages_count && Time.now < drain_deadline
         message = consumer.poll(1000)
-        if message
-          assert_kind_of(Rdkafka::Consumer::Message, message)
-          assert_equal(topic, message.topic)
-          messages_consumed += 1
-          consumer.commit if messages_consumed % 10 == 0
-        end
+        next unless message
 
-        break if Time.now >= drain_deadline
-        # Once producing has stopped, a full poll timeout with no message means we are caught up.
-        break if !@producer_thread.alive? && message.nil?
+        assert_kind_of(Rdkafka::Consumer::Message, message)
+        assert_equal(topic, message.topic)
+        messages_consumed += 1
+        consumer.commit if messages_consumed % 10 == 0
       end
 
+      @stop_producing = true
       @producer_thread.join
 
-      assert_operator(messages_consumed, :>, 50) # Should consume most messages
+      assert_equal(messages_count, messages_consumed)
     end
   end
 

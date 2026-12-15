@@ -23,6 +23,9 @@ SCENARIOS = %w[queued].freeze
 DEADLINE = 60
 TOPIC = "it-admin-close-pending-#{rand(1_000_000)}"
 
+require_relative "support/assert"
+
+# Fails the child with what the handle did when it did not fail with destroy
 def close_with_pending_create_topic(admin)
   handle = admin.create_topic(TOPIC, 1, 1)
 
@@ -31,10 +34,10 @@ def close_with_pending_create_topic(admin)
   admin.close
 
   begin
-    handle.wait(max_wait_timeout_ms: 5_000)
-    false
+    result = handle.wait(max_wait_timeout_ms: 5_000)
+    fail_spec("create_topic handle succeeded after close (result: #{result.inspect})")
   rescue Rdkafka::RdkafkaError => e
-    e.code == :destroy
+    assert_equal(:destroy, e.code, "create_topic handle error code after close (error: #{e.message})")
   end
 end
 
@@ -44,15 +47,22 @@ when "queued"
 
   admin = Rdkafka::Config.new("bootstrap.servers": "127.0.0.1:9095").admin
 
-  exit(close_with_pending_create_topic(admin) ? 0 : 1)
+  close_with_pending_create_topic(admin)
+
+  exit
 end
 
+require "tempfile"
+
 SCENARIOS.each do |scenario|
+  # The child output is kept so a failure can show it
+  output = Tempfile.new("admin-close-pending")
   pid = Process.spawn(
     { "SCENARIO" => scenario },
     RbConfig.ruby, "-I#{File.expand_path("../../lib", __dir__)}", __FILE__,
-    out: File::NULL, err: File::NULL
+    %i[out err] => [output.path, "w"]
   )
+  child_output = -> { File.read(output.path).then { |text| text[-2_000..] || text } }
 
   deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + DEADLINE
   status = nil
@@ -65,8 +75,11 @@ SCENARIOS.each do |scenario|
   if status.nil?
     Process.kill(:KILL, pid)
     Process.wait(pid)
-    exit(1)
+    fail_spec("#{scenario}: close froze, child killed after #{DEADLINE}s\n#{child_output.call}")
   end
 
-  exit(1) unless status.success?
+  assert(
+    status.success?,
+    "#{scenario}: close returned but the handle did not fail with destroy (#{status.inspect})\n#{child_output.call}"
+  )
 end

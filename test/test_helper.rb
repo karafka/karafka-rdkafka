@@ -43,10 +43,14 @@ Rdkafka::Producer.include(Rdkafka::Testing)
 require_relative "support/kafka_config_helpers"
 require_relative "support/kafka_wait_helpers"
 require_relative "support/native_client_helpers"
+require_relative "support/interrupt_helpers"
+require_relative "support/trap_context_helpers"
 require_relative "support/admin_topic_auto_wait"
 require_relative "support/test_topics"
 require_relative "support/pointer_matchers"
 require_relative "support/stub_const_helper"
+require_relative "support/error_code_helpers"
+require_relative "support/test_fiber_scheduler"
 
 admin = KafkaConfigHelpers.rdkafka_config.admin
 {
@@ -66,8 +70,11 @@ class Minitest::Spec
   include KafkaConfigHelpers
   include KafkaWaitHelpers
   include NativeClientHelpers
+  include InterruptHelpers
+  include TrapContextHelpers
   include PointerMatchers
   include StubConstHelper
+  include ErrorCodeHelpers
 
   class << self
     alias_method :context, :describe

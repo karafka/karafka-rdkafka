@@ -19,9 +19,10 @@ module Rdkafka
   #   and it is not recommended for production use.
   #
   # @note The share consumer handle is **not thread-safe by design** (matching KIP-932): use one
-  #   share consumer per thread. librdkafka enforces this and calls from a second thread raise
-  #   an `RdkafkaError` with code `conflict`. This class is deliberately not built on
-  #   {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
+  #   share consumer per thread. librdkafka rejects a call such as {#poll} or {#subscription} with
+  #   an `RdkafkaError` with code `conflict` only while another thread is inside such a call;
+  #   {#events_poll} and {#events_poll_nb} are never rejected. This class is deliberately not built
+  #   on {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
   #   are all serviced from within {#poll}, or from {#events_poll} when the caller is not polling
   #   for records) and the native handle must never be used from a polling thread, so only the
   #   {#close} interaction is synchronized here. {#close} may be called from any thread and waits
@@ -37,6 +38,7 @@ module Rdkafka
     include Enumerable
     include Helpers::OAuth
     include Helpers::MessageBuildError
+    include Helpers::OwnerTracking
 
     # Mapping of friendly acknowledge types to their librdkafka enum values
     ACKNOWLEDGE_TYPES = {
@@ -46,6 +48,13 @@ module Rdkafka
     }.freeze
 
     private_constant :ACKNOWLEDGE_TYPES
+
+    # Defers every asynchronous interrupt (`Thread#raise`, `Thread#kill`) for the decrement of the
+    # operations in progress counter. Frozen and `compare_by_identity`, so MRI uses it without
+    # copying it on every call.
+    DEFER_INTERRUPTS = { Object => :never }.compare_by_identity.freeze
+
+    private_constant :DEFER_INTERRUPTS
 
     # State shared with the GC finalizer. Carrying the registered acknowledgement commit FFI
     # function next to the native handle guarantees its native trampoline outlives the consumer
@@ -109,6 +118,7 @@ module Rdkafka
       # Number of calls currently using the native handle, changed only under `@access_mutex`, so
       # no update is lost on Rubies without a GVL (JRuby)
       @operations_in_progress = 0
+      setup_owner_tracking(true)
 
       ObjectSpace.define_finalizer(self, self.class.finalizer(@state))
     end
@@ -366,6 +376,60 @@ module Rdkafka
       nil
     end
 
+    # Acknowledges a batch of messages delivered by {#poll} with one acknowledge type, as one call
+    # instead of one {#acknowledge} per message.
+    #
+    # The messages are acknowledged in the given order. It stops at the first message that cannot
+    # be acknowledged and raises its error: the messages before it stay acknowledged, the ones
+    # after it are not acknowledged.
+    #
+    # @param messages [Array<ShareConsumer::Message, #topic, #partition, #offset>] the messages to
+    #   acknowledge, accepted in the same forms as by {#acknowledge}. An error entry returned by
+    #   {#poll} for a message that failed to build is not accepted: acknowledge it on its own first,
+    #   with {#acknowledge} and an object built from its `details`, and leave it out
+    # @param type [Symbol] `:accept`, `:release` or `:reject`, as for {#acknowledge}
+    # @return [nil]
+    # @raise [ArgumentError] For an unknown acknowledge type, or an entry that does not respond to
+    #   `#topic`, `#partition` and `#offset` (such as an error entry), before any message is
+    #   acknowledged
+    # @raise [RdkafkaError] For the first message that cannot be acknowledged, with the same
+    #   error {#acknowledge} raises for it
+    def acknowledge_batch(messages, type = :accept)
+      ack_type = ACKNOWLEDGE_TYPES.fetch(type) do
+        raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"
+      end
+
+      invalid = messages.index do |message|
+        !(message.is_a?(Message) ||
+          (message.respond_to?(:topic) && message.respond_to?(:partition) && message.respond_to?(:offset)))
+      end
+
+      if invalid
+        raise ArgumentError, "Entry #{invalid} is not a message to acknowledge (#{messages[invalid].class})"
+      end
+
+      with_native(__method__) do |native|
+        messages.each do |message|
+          response = Rdkafka::Bindings.rd_kafka_share_acknowledge_offset(
+            native,
+            message.topic,
+            message.partition,
+            message.offset,
+            ack_type
+          )
+
+          next if response == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
+
+          Rdkafka::RdkafkaError.validate!(
+            response,
+            "Error acknowledging #{message.topic}/#{message.partition}@#{message.offset}"
+          )
+        end
+      end
+
+      nil
+    end
+
     # Sends all pending acknowledgements to the broker and waits for the responses.
     #
     # @param timeout_ms [Integer] Maximum time to wait for the broker replies
@@ -579,6 +643,13 @@ module Rdkafka
       # calls out.
       @operations_done.wait(@access_mutex) until @operations_in_progress.zero?
 
+      wait_for_owner_operations(
+        @access_mutex,
+        @operations_done,
+        "close the share consumer",
+        block_in_own_operation: true
+      )
+
       native = @state.native
 
       # Lost the race against a concurrent close that already finished
@@ -606,23 +677,82 @@ module Rdkafka
 
     # Executes a block with the native share handle while tracking the call so {#close} cannot
     # tear the handle down mid-call from another thread. New calls wait while close runs, so once
-    # close is draining no new call can slip in; librdkafka's own single-owner gate still rejects
-    # genuinely concurrent API calls.
+    # close is draining no new call can slip in. librdkafka's `conflict` check runs inside the
+    # block, so a rejected call is still counted.
+    #
+    # Fast path: when the caller is the thread that owns this consumer - the normal case, since a
+    # share consumer is used from one thread - the call is counted in `@owner_operations`, which
+    # only the owner writes, so neither `@access_mutex` nor `Thread.handle_interrupt` is needed.
+    # {#close} still sees the call, because it drains that counter too.
+    #
+    # A `Thread#raise`, `Timeout` or a raising `trap` can still skip the decrement: the window is
+    # the couple of bytecodes between the increment and the `ensure` being established. It is
+    # deliberately left as a count that is too high rather than one that is too low - closing then
+    # waits and reports it, whereas a count that is too low would let the handle be destroyed under
+    # a live native call. A count left behind by a thread that has since died is dropped, so a
+    # `Thread#kill` during `poll` still lets {#close} return. Rubies without a GVL keep the full
+    # protocol, where the deferral is what makes a killed thread's decrement run at all.
+    #
+    # Ownership is per thread, so every fiber of the owner thread shares the fast path. That is
+    # safe because the counter, not the identity check, is what holds {#close} off, and each fiber
+    # balances its own increment.
     #
     # @param method [Symbol] public method name, used for the ClosedConsumerError
     # @yield [FFI::Pointer] the native share handle
     # @raise [ClosedConsumerError] when the consumer is closed or closing
     def with_native(method)
+      owner = @owner
+      thread = Thread.current
+
+      if thread.equal?(owner)
+        # Increment before reading `@closing`, so a `#close` that starts in between either sees
+        # this increment or makes this branch see the flag. The other order would let the call
+        # use the handle while it is being destroyed.
+        @owner_operations += 1
+
+        if @closing
+          @owner_operations -= 1
+        else
+          begin
+            native = @state.native
+
+            raise Rdkafka::ClosedConsumerError.new(method) if native.nil? || @state.creator_pid != Process.pid
+
+            return yield(native)
+          ensure
+            @owner_operations -= 1
+          end
+        end
+      elsif (owner ? !owner.alive? : owner.nil?) && !@access_mutex.owned?
+        # Claim the consumer for the first thread to use it, and again once that thread has died,
+        # so a consumer that outlives its thread is not stuck on the slow path. The owner is read
+        # before the lock so that calls from other threads take no extra lock while it lives. The
+        # check is `#claimable?` written out, because a method call costs every call from a
+        # non-owner thread. A caller that holds `@access_mutex` is inside `#close` and is rejected
+        # below.
+        claim_owner(@access_mutex)
+      end
+
+      # The full protocol: calls from every thread other than the owner, from the owner while
+      # `#close` runs, and every call on Rubies without a GVL. It is inline rather than in a method
+      # of its own because an extra method call costs every call from a non-owner thread.
+      #
       # Owning the mutex here means re-entry from a callback fired during #close's teardown
       # (the only internal holder) - the handle is going away, so reject before tracking
       raise Rdkafka::ClosedConsumerError.new(method) if @access_mutex.owned?
 
-      @access_mutex.synchronize do
-        @operations_done.wait(@access_mutex) while @closing
-        @operations_in_progress += 1
-      end
+      # Set in the same step as the increment, so the `ensure` undoes only an increment that
+      # happened, even when `Thread#raise`, `Timeout` or `Thread#kill` interrupts this method
+      counted = false
+      released = false
 
       begin
+        @access_mutex.synchronize do
+          @operations_done.wait(@access_mutex) while @closing
+          @operations_in_progress += 1
+          counted = true
+        end
+
         native = @state.native
 
         # nil handle => closed; different pid => inherited by a forked child, where librdkafka is
@@ -631,11 +761,52 @@ module Rdkafka
 
         yield(native)
       ensure
-        @access_mutex.synchronize do
-          @operations_in_progress -= 1
-          @operations_done.broadcast if @closing && @operations_in_progress.zero?
+        # Deferred from the first step of the `ensure`: an interrupt delivered before the decrement
+        # would skip it and leave `#close` waiting forever. Inline, not in `#release_operation`: an
+        # extra method call costs every call
+        begin
+          Thread.handle_interrupt(DEFER_INTERRUPTS) do
+            if counted
+              # Not `lock` / `unlock`: a signal trap handler still runs (and can raise) under the mask
+              @access_mutex.synchronize do
+                @operations_in_progress -= 1
+                counted = false
+                @operations_done.broadcast if @closing && @operations_in_progress.zero?
+              end
+            end
+
+            released = true
+          end
+        ensure
+          release_operation(counted) unless released
         end
       end
+    end
+
+    # Finishes the release of `#with_native` when a signal trap handler raised during it
+    #
+    # A trap handler still runs (and can raise) under the mask, so the `ensure` calls this method
+    # again until the release is done, then the error propagates.
+    #
+    # @param counted [Boolean] whether the counter still has to be decremented
+    def release_operation(counted)
+      released = false
+
+      Thread.handle_interrupt(DEFER_INTERRUPTS) do
+        # Not `lock` / `unlock`: a raise in a trap handler would leave the lock held
+        @access_mutex.synchronize do
+          if counted
+            @operations_in_progress -= 1
+            counted = false
+          end
+
+          @operations_done.broadcast if @closing && @operations_in_progress.zero?
+        end
+
+        released = true
+      end
+    ensure
+      release_operation(counted) unless released
     end
 
     # Performs the share-specific native token set call, reusing the buffer and extension

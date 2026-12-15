@@ -145,6 +145,40 @@ describe Rdkafka::Admin do
       end
     end
 
+    context "when the admin is garbage collected with a request never resolved" do
+      before { Rdkafka::Bindings.stubs(:rd_kafka_CreateTopics) }
+
+      it "fails its handle with destroy" do
+        finalizer = nil
+        ObjectSpace.stubs(:define_finalizer).with do |object, callable|
+          finalizer = callable if object.is_a?(described_class)
+          true
+        end
+
+        handle = admin.create_topic(topic_name, 1, 1)
+        finalizer.call(admin.object_id)
+
+        error = assert_raises(Rdkafka::RdkafkaError) { handle.wait(max_wait_timeout_ms: wait_ms) }
+        assert_equal(:destroy, error.code)
+      end
+    end
+
+    context "when the close in the GC finalizer leaves the native client open" do
+      let(:native_kafka) { stub("native_kafka", closed?: false, close: nil) }
+
+      it "keeps the handles" do
+        handle = Rdkafka::Admin::ListOffsetsHandle.new
+        handle[:pending] = true
+        Rdkafka::Admin::ListOffsetsHandle.register(handle)
+
+        described_class.finalizer(native_kafka, [handle], Mutex.new).call
+
+        assert_predicate(handle, :pending?)
+      ensure
+        Rdkafka::Admin::ListOffsetsHandle.remove(handle.to_ptr.address)
+      end
+    end
+
     context "when an operation was resolved but not waited for" do
       it "keeps its result" do
         handle = admin.describe_cluster
@@ -863,6 +897,50 @@ describe Rdkafka::Admin do
       it "expect to raise error" do
         error = assert_raises(Rdkafka::RdkafkaError) { resources_results }
         assert_match(/invalid_config/, error.message)
+      end
+    end
+
+    context "with validate_only" do
+      let(:configs) do
+        admin
+          .describe_configs([{ resource_type: 2, resource_name: topic_name }])
+          .wait(max_wait_timeout_ms: 15_000)
+          .resources
+          .first
+          .configs
+          .to_h { |config| [config.name, config.value] }
+      end
+
+      it "expect to validate a valid change without applying it" do
+        results = admin
+          .incremental_alter_configs(
+            topic_resources_with("delete.retention.ms", "86400001", 0),
+            validate_only: true
+          )
+          .wait(max_wait_timeout_ms: 15_000)
+          .resources
+
+        assert_equal(1, results.size)
+        assert_equal(2, results.first.type)
+        assert_equal(topic_name, results.first.name)
+        # The config read can race the alter, thus we wait a bit
+        sleep(1)
+
+        assert_equal("86400000", configs.fetch("delete.retention.ms"))
+      end
+
+      it "expect to report an out of bounds value without applying it" do
+        error = assert_raises(Rdkafka::RdkafkaError) do
+          admin
+            .incremental_alter_configs(topic_resources_with("delete.retention.ms", "-10", 0), validate_only: true)
+            .wait(max_wait_timeout_ms: 15_000)
+        end
+
+        assert_match(/invalid_config/, error.message)
+        # The config read can race the alter, thus we wait a bit
+        sleep(1)
+
+        assert_equal("86400000", configs.fetch("delete.retention.ms"))
       end
     end
 

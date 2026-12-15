@@ -15,25 +15,13 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
+require_relative "support/list_consumer_group_offsets_settled"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
 PARTITIONS = 2
-
-# A broker that just started may not know the group coordinator yet
-def list_consumer_group_offsets_settled(admin, group_name, topic_partition_list = nil)
-  deadline = Time.now + 30
-
-  begin
-    admin.list_consumer_group_offsets(group_name, topic_partition_list: topic_partition_list).wait(max_wait_timeout_ms: 15_000)
-  rescue Rdkafka::RdkafkaError => e
-    coordinator_errors = %i[coordinator_load_in_progress not_coordinator coordinator_not_available]
-    raise unless coordinator_errors.include?(e.code) && Time.now < deadline
-
-    sleep(0.5)
-    retry
-  end
-end
 
 topic_name = "it-list-cg-offsets-unknown-#{SecureRandom.hex(6)}"
 group_name = "it-list-cg-offsets-unknown-#{SecureRandom.hex(6)}"
@@ -42,12 +30,13 @@ admin = Rdkafka::Config.new("bootstrap.servers": "localhost:9092").admin
 
 begin
   admin.create_topic(topic_name, PARTITIONS, 1).wait(max_wait_timeout_ms: 15_000)
+  WaitForTopic.wait_for_topic(admin, topic_name, partitions: PARTITIONS)
 
   # Scenario 1: no partition list
   report = list_consumer_group_offsets_settled(admin, group_name)
 
-  exit(1) unless report.group_name == group_name
-  exit(1) unless report.partitions.empty?
+  assert_equal(group_name, report.group_name, "group name of the report without partitions")
+  assert(report.partitions.empty?, "unknown group reported partitions: #{report.partitions.first(10).inspect}")
 
   # Scenario 2: an explicit partition list of an existing topic
   tpl = Rdkafka::Consumer::TopicPartitionList.new
@@ -55,16 +44,26 @@ begin
 
   report = list_consumer_group_offsets_settled(admin, group_name, tpl)
 
-  exit(1) unless report.partitions.map { |part| part[:partition] }.sort == Array.new(PARTITIONS) { |p| p }
-  exit(1) unless report.partitions.all? { |part| part[:offset].nil? }
-  exit(1) unless report.partitions.all? { |part| part[:error].nil? }
+  assert_equal(
+    Array.new(PARTITIONS) { |p| p },
+    report.partitions.map { |part| part[:partition] }.sort,
+    "partitions reported for the requested list"
+  )
+  assert(
+    report.partitions.all? { |part| part[:offset].nil? },
+    "unknown group has committed offsets: #{report.partitions.inspect}"
+  )
+  assert(
+    report.partitions.all? { |part| part[:error].nil? },
+    "unknown group partitions carry errors: #{report.partitions.inspect}"
+  )
 
   # Scenario 3: the reads did not create the group
   groups = admin.list_consumer_groups.wait(max_wait_timeout_ms: 15_000).groups.map { |group| group[:group_id] }
 
-  exit(1) if groups.include?(group_name)
-rescue Rdkafka::RdkafkaError
-  exit(1)
+  assert(!groups.include?(group_name), "listing offsets created the group #{group_name}")
+rescue Rdkafka::RdkafkaError => e
+  fail_spec("unexpected #{e.class}: #{e.message}\n  #{e.backtrace.first(5).join("\n  ")}")
 ensure
   begin
     admin.delete_topic(topic_name).wait(max_wait_timeout_ms: 15_000)

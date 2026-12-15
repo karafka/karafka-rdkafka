@@ -14,27 +14,15 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
+require_relative "support/list_consumer_group_offsets_settled"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
 PARTITIONS = 2
 MESSAGES_PER_PARTITION = 10
 COMMITTED = { 0 => 4, 1 => 7 }.freeze
-
-# A broker that just started may not know the group coordinator yet
-def list_consumer_group_offsets_settled(admin, group_name, topic_partition_list = nil)
-  deadline = Time.now + 30
-
-  begin
-    admin.list_consumer_group_offsets(group_name, topic_partition_list: topic_partition_list).wait(max_wait_timeout_ms: 15_000)
-  rescue Rdkafka::RdkafkaError => e
-    coordinator_errors = %i[coordinator_load_in_progress not_coordinator coordinator_not_available]
-    raise unless coordinator_errors.include?(e.code) && Time.now < deadline
-
-    sleep(0.5)
-    retry
-  end
-end
 
 # Counts every assignment the live member receives
 class AssignmentCounter
@@ -71,6 +59,7 @@ consumer = consumer_config.consumer
 
 begin
   admin.create_topic(topic_name, PARTITIONS, 1).wait(max_wait_timeout_ms: 15_000)
+  WaitForTopic.wait_for_topic(admin, topic_name, partitions: PARTITIONS)
 
   PARTITIONS.times do |partition|
     MESSAGES_PER_PARTITION.times do |i|
@@ -82,7 +71,7 @@ begin
 
   deadline = Time.now + 30
   consumer.poll(100) while consumer.assignment.empty? && Time.now < deadline
-  exit(1) if consumer.assignment.empty?
+  assert(!consumer.assignment.empty?, "consumer got no assignment of #{topic_name} within 30s")
 
   tpl = Rdkafka::Consumer::TopicPartitionList.new
   tpl.add_topic_and_partitions_with_offsets(topic_name, COMMITTED)
@@ -101,16 +90,20 @@ begin
 
   lag = committed.to_h { |partition, offset| [partition, end_offsets.fetch(partition) - offset] }
 
-  exit(1) unless report.group_name == group_name
-  exit(1) unless committed == COMMITTED
-  exit(1) unless lag == COMMITTED.transform_values { |offset| MESSAGES_PER_PARTITION - offset }
+  assert_equal(group_name, report.group_name, "listed group name")
+  assert_equal(COMMITTED, committed, "listed committed offsets per partition")
+  assert_equal(
+    COMMITTED.transform_values { |offset| MESSAGES_PER_PARTITION - offset },
+    lag,
+    "lag per partition (end offsets: #{end_offsets.inspect})"
+  )
 
   # Give a rebalance, if any was triggered, the time to reach the member
   deadline = Time.now + 5
   consumer.poll(100) while Time.now < deadline
 
-  exit(1) unless counter.count == assignments_before
-  exit(1) if consumer.assignment.empty?
+  assert_equal(assignments_before, counter.count, "assignments of the live member (listing must not rebalance)")
+  assert(!consumer.assignment.empty?, "live member lost its assignment after the listing")
 ensure
   consumer.close
   producer.close

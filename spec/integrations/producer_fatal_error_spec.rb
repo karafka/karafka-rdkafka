@@ -24,6 +24,15 @@ Rdkafka::Producer.include(Rdkafka::Testing)
 
 $stdout.sync = true
 
+# Prints a failed check; every scenario still runs, the spec fails at the end
+#
+# @param message [String] what failed, with the actual values
+# @return [false]
+def check_failed(message)
+  puts "FAILED: #{message}"
+  false
+end
+
 def test_fatal_error_remapping(producer, error_code, error_symbol, description)
   error_received = nil
   error_callback = lambda do |error|
@@ -38,8 +47,7 @@ def test_fatal_error_remapping(producer, error_code, error_symbol, description)
 
   # Should return RD_KAFKA_RESP_ERR_NO_ERROR (0) if successful
   unless result == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
-
-    return false
+    return check_failed("#{description}: trigger_test_fatal_error returned #{result}")
   end
 
   # Immediately check the fatal error details before any other errors can occur
@@ -48,13 +56,11 @@ def test_fatal_error_remapping(producer, error_code, error_symbol, description)
   fatal_details = producer.fatal_error
 
   unless fatal_details
-
-    return false
+    return check_failed("#{description}: fatal_error is nil after the trigger")
   end
 
   unless fatal_details[:error_code] == error_code
-
-    return false
+    return check_failed("#{description}: fatal_error code #{fatal_details[:error_code]}, expected #{error_code}")
   end
 
   # Give some time for the error callback to be triggered
@@ -62,36 +68,30 @@ def test_fatal_error_remapping(producer, error_code, error_symbol, description)
 
   # Verify the error callback was called
   unless error_received
-
-    return false
+    return check_failed("#{description}: error callback not called with a fatal error within 0.2s")
   end
 
   # The error should have the actual fatal error code, not -150
   unless error_received.rdkafka_response == error_code
-
-    return false
+    return check_failed("#{description}: callback error code #{error_received.rdkafka_response}, expected #{error_code}")
   end
 
   unless error_received.code == error_symbol
-
-    return false
+    return check_failed("#{description}: callback error #{error_received.code.inspect}, expected #{error_symbol.inspect}")
   end
 
   # The fatal flag should be set
   unless error_received.fatal?
-
-    return false
+    return check_failed("#{description}: callback error is not fatal")
   end
 
   # The error message should contain our test reason
   unless error_received.broker_message.include?("test_fatal_error")
-
-    return false
+    return check_failed("#{description}: broker message without test_fatal_error: #{error_received.broker_message.inspect}")
   end
 
   unless error_received.broker_message.include?(description)
-
-    return false
+    return check_failed("#{description}: broker message without the reason: #{error_received.broker_message.inspect}")
   end
 
   true
@@ -108,9 +108,8 @@ def test_rd_kafka_fatal_error_function
   result = producer.fatal_error
 
   unless result.nil?
-
     producer.close
-    return false
+    return check_failed("fatal_error before any fatal error: #{result.inspect}")
   end
 
   # Test 2: Should return error details after a fatal error is triggered
@@ -122,27 +121,23 @@ def test_rd_kafka_fatal_error_function
   result = producer.fatal_error
 
   unless result
-
     producer.close
-    return false
+    return check_failed("fatal_error is nil after trigger_test_fatal_error(47)")
   end
 
   unless result[:error_code] == 47
-
     producer.close
-    return false
+    return check_failed("fatal_error code #{result[:error_code]}, expected 47")
   end
 
   unless result[:error_string].include?("test_fatal_error")
-
     producer.close
-    return false
+    return check_failed("fatal_error string without test_fatal_error: #{result[:error_string].inspect}")
   end
 
   unless result[:error_string].include?("Test fatal error")
-
     producer.close
-    return false
+    return check_failed("fatal_error string without the reason: #{result[:error_string].inspect}")
   end
 
   # Mark for cleanup instead of closing (fatal error makes close hang/crash)
@@ -191,12 +186,8 @@ begin
     all_passed = false
   end
 
-  if all_passed
-    exit(0)
-  else
-
-    exit(1)
-  end
-rescue
+  exit(all_passed ? 0 : 1)
+rescue => e
+  puts "FAILED: #{e.class}: #{e.message}\n  #{e.backtrace.first(5).join("\n  ")}"
   exit(1)
 end

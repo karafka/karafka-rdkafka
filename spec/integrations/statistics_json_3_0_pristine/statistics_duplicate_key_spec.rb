@@ -14,13 +14,15 @@
 
 require "rdkafka"
 require "stringio"
+# This directory runs from a temp copy, so the helper is loaded from the gem
+require File.join(ENV.fetch("RDKAFKA_GEM_DIR"), "spec/integrations/support/assert")
 
 JSON_VERSION = "3.0.0"
 JSON_STATS = '{"brokers":{"localhost:9093/bootstrap":{"nodeid":-1},' \
   '"localhost:9093/bootstrap":{"nodeid":-2}}}'
 EXPECTED = { "brokers" => { "localhost:9093/bootstrap" => { "nodeid" => -2 } } }.freeze
 
-exit(1) unless JSON::VERSION == JSON_VERSION
+assert_equal(JSON_VERSION, JSON::VERSION, "json version")
 
 log = StringIO.new
 Rdkafka::Config.logger = Logger.new(log)
@@ -38,9 +40,9 @@ ensure
   $stderr = original_stderr
 end
 
-exit(1) unless result == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
-exit(1) unless received == [EXPECTED]
-exit(1) unless log.string.empty?
-exit(1) unless warnings.string.empty?
+assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, result, "statistics callback result")
+assert_equal([EXPECTED], received, "statistics passed to the callback")
+assert(log.string.empty?, "nothing logged (log: #{log.string})")
+assert(warnings.string.empty?, "json did not warn (stderr: #{warnings.string})")
 
 exit(0)
