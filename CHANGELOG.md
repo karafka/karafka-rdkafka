@@ -1,5 +1,8 @@
 # Rdkafka Changelog
 
+## 0.32.5 (Unreleased)
+- [Fix] Raise before changing anything when `close` is called where it can never finish, from inside `NativeKafka#synchronize` or from a callback on the polling thread (e.g. closing a producer in its delivery callback). It used to raise only after marking the handle closed and stopping the polling thread, so no later `close` ever destroyed it. `Producer#close`, `Consumer#close` and `Admin#close` also remove their GC finalizer only once the handle is closed, so a close that raises leaves the finalizer to destroy the handle. A GC finalizer that runs where `close` cannot finish (an admin's on its polling thread) hands the close to a new thread instead of raising.
+
 ## 0.32.4 (2026-12-15)
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
 - [Enhancement] Bump the bundled OpenSSL to `3.5.10` (LTS) for its security fixes. Ported from rdkafka-ruby (#1141).
