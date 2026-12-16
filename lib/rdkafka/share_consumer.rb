@@ -761,32 +761,34 @@ module Rdkafka
 
         yield(native)
       ensure
-        # Deferred from the first step of the `ensure`: an interrupt delivered before the decrement
-        # would skip it and leave `#close` waiting forever. Inline, not in `#release_operation`: an
-        # extra method call costs every call
+        # Not under `Thread.handle_interrupt`: on every call from a non-owner thread the mask costs
+        # more than the rest of the release. An interrupt delivered before the release completes
+        # skips it, and the inner `ensure` then finishes it under the mask in
+        # `#release_operation`. The decrement and `counted` are written in one statement, with
+        # nothing that can be interrupted between the two writes, so an interrupt either leaves
+        # both for `#release_operation` or neither: the counter is never decremented twice.
+        # Inline, not in `#release_operation`: an extra method call costs every call
         begin
-          Thread.handle_interrupt(DEFER_INTERRUPTS) do
-            if counted
-              # Not `lock` / `unlock`: a signal trap handler still runs (and can raise) under the mask
-              @access_mutex.synchronize do
-                @operations_in_progress -= 1
-                counted = false
-                @operations_done.broadcast if @closing && @operations_in_progress.zero?
-              end
+          if counted
+            # Not `lock` / `unlock`: a raise would leave the lock held
+            @access_mutex.synchronize do
+              @operations_in_progress, counted = @operations_in_progress - 1, false
+              @operations_done.broadcast if @closing && @operations_in_progress.zero?
             end
-
-            released = true
           end
+
+          released = true
         ensure
           release_operation(counted) unless released
         end
       end
     end
 
-    # Finishes the release of `#with_native` when a signal trap handler raised during it
+    # Finishes the release of `#with_native` when an interrupt (`Thread#raise`, `Thread#kill`,
+    # `Timeout` or a raising signal trap handler) cut it short
     #
-    # A trap handler still runs (and can raise) under the mask, so the `ensure` calls this method
-    # again until the release is done, then the error propagates.
+    # Runs under the interrupt mask. A trap handler still runs (and can raise) under the mask, so
+    # the `ensure` calls this method again until the release is done, then the error propagates.
     #
     # @param counted [Boolean] whether the counter still has to be decremented
     def release_operation(counted)
@@ -796,8 +798,7 @@ module Rdkafka
         # Not `lock` / `unlock`: a raise in a trap handler would leave the lock held
         @access_mutex.synchronize do
           if counted
-            @operations_in_progress -= 1
-            counted = false
+            @operations_in_progress, counted = @operations_in_progress - 1, false
           end
 
           @operations_done.broadcast if @closing && @operations_in_progress.zero?

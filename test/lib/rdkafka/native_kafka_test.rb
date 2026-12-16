@@ -415,7 +415,7 @@ describe Rdkafka::NativeKafka, "#with_inner when the calling thread is interrupt
     it "lets close finish" do
       parked = park_worker_at_line(
         described_class.instance_method(:with_inner),
-        "Thread.handle_interrupt(DEFER_INTERRUPTS) do"
+        "if !counted"
       ) { producer.queue_size }
       parked.thread.raise("interrupted")
       finish_parked_worker(parked)
@@ -440,6 +440,7 @@ end
 describe Rdkafka::NativeKafka, "#with_inner when a signal trap handler raises" do
   let(:producer) { rdkafka_producer_config.producer }
   let(:with_inner) { described_class.instance_method(:with_inner) }
+  let(:decrement) { "@operations_in_progress, counted = @operations_in_progress - 1, false" }
 
   before do
     skip "TracePoint core method events need --debug on JRuby" if defined?(JRUBY_VERSION)
@@ -449,10 +450,24 @@ describe Rdkafka::NativeKafka, "#with_inner when a signal trap handler raises" d
 
   after { producer.close unless producer.closed? }
 
-  context "when it raises before the interrupt mask of the release" do
+  context "when it raises at the first step of the release" do
     it "lets close finish" do
-      method_trapped_at(Thread.singleton_class, :handle_interrupt, :call, [1]) { producer.queue_size }
+      lines_trapped(with_inner, ["if !counted", 0]) { producer.queue_size }
 
+      assert_close_finishes(producer)
+    end
+  end
+
+  # With `c_return` traced, MRI computes the decrement in a real `Integer#-` call, so an interrupt
+  # can land after it returns and before the counter is written. The release has to run again,
+  # exactly once.
+  context "when it raises as the decrement is computed" do
+    it "releases the call once" do
+      native_kafka = producer.instance_variable_get(:@native_kafka)
+
+      method_trapped_at(Integer, :-, :return, [1]) { producer.queue_size }
+
+      assert_equal(0, native_kafka.instance_variable_get(:@operations_in_progress))
       assert_close_finishes(producer)
     end
   end
@@ -502,7 +517,7 @@ describe Rdkafka::NativeKafka, "#with_inner when a signal trap handler raises" d
 
   context "when it raises before the decrement and again after the retried decrement" do
     it "lets close finish" do
-      lines_trapped(with_inner, ["@operations_in_progress -= 1", 1], ["released = true", 1]) do
+      lines_trapped(with_inner, [decrement, 1], ["released = true", 1]) do
         producer.queue_size
       end
 
@@ -529,7 +544,7 @@ describe Rdkafka::NativeKafka, "#with_inner when a signal trap handler raises" d
 
     context "when it raises before the decrement and again after the retried decrement" do
       it "lets close finish" do
-        lines_trapped(with_inner, ["@operations_in_progress -= 1", 0], ["released = true", 1]) do
+        lines_trapped(with_inner, [decrement, 0], ["released = true", 1]) do
           consumer.close
         end
 
@@ -648,6 +663,18 @@ describe Rdkafka::NativeKafka, "#with_inner single-owner fast path" do
       assert_equal([inner] * 4, seen)
       assert_equal(0, nk.instance_variable_get(:@owner_operations))
       assert_equal(0, nk.instance_variable_get(:@operations_in_progress))
+    end
+
+    it "releases the call without the interrupt mask" do
+      nk = native_kafka
+      nk.with_inner { |inner| inner }
+      Thread.expects(:handle_interrupt).never
+
+      Thread.new { nk.with_inner { |inner| inner } }.join
+
+      assert_equal(0, nk.instance_variable_get(:@operations_in_progress))
+    ensure
+      Thread.unstub(:handle_interrupt)
     end
 
     it "keeps the original owner" do

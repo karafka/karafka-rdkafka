@@ -750,7 +750,7 @@ describe Rdkafka::ShareConsumer do
       it "lets close finish" do
         parked = park_worker_at_line(
           described_class.instance_method(:with_native),
-          "Thread.handle_interrupt(DEFER_INTERRUPTS) do"
+          "if counted"
         ) { share_consumer.subscription }
         parked.thread.raise("interrupted")
         finish_parked_worker(parked)
@@ -793,12 +793,24 @@ describe Rdkafka::ShareConsumer do
       @owner&.join
     end
 
-    context "when it raises before the interrupt mask of the release" do
+    context "when it raises at the first step of the release" do
       it "lets close finish" do
-        method_trapped_at(Thread.singleton_class, :handle_interrupt, :call, [1]) do
+        lines_trapped(described_class.instance_method(:with_native), ["if counted", 0]) do
           share_consumer.subscription
         end
 
+        assert_close_finishes(share_consumer)
+      end
+    end
+
+    # With `c_return` traced, MRI computes the decrement in a real `Integer#-` call, so an
+    # interrupt can land after it returns and before the counter is written. The release has to
+    # run again, exactly once.
+    context "when it raises as the decrement is computed" do
+      it "releases the call once" do
+        method_trapped_at(Integer, :-, :return, [1]) { share_consumer.subscription }
+
+        assert_equal(0, share_consumer.instance_variable_get(:@operations_in_progress))
         assert_close_finishes(share_consumer)
       end
     end
@@ -850,7 +862,7 @@ describe Rdkafka::ShareConsumer do
       it "lets close finish" do
         lines_trapped(
           described_class.instance_method(:with_native),
-          ["@operations_in_progress -= 1", 0],
+          ["@operations_in_progress, counted = @operations_in_progress - 1, false", 0],
           ["released = true", 1]
         ) { share_consumer.subscription }
 
@@ -923,6 +935,18 @@ describe Rdkafka::ShareConsumer do
         assert_same(Thread.current, consumer.instance_variable_get(:@owner))
         assert_equal(0, consumer.instance_variable_get(:@owner_operations))
         assert_equal(0, consumer.instance_variable_get(:@operations_in_progress))
+      end
+
+      it "releases the call on that thread without the interrupt mask" do
+        consumer = share_consumer
+        consumer.subscription
+        Thread.expects(:handle_interrupt).never
+
+        Thread.new { consumer.subscription }.join
+
+        assert_equal(0, consumer.instance_variable_get(:@operations_in_progress))
+      ensure
+        Thread.unstub(:handle_interrupt)
       end
     end
 
