@@ -200,17 +200,23 @@ module Rdkafka
     #   end
     # @note This method runs inside `with_inner` and does not hold a lock while it loops.
     #   Other operations on the same client run concurrently. `close` waits until this
-    #   method returns.
+    #   method returns, so a `close` issued from the user block raises
+    #   {Rdkafka::CloseInCallbackError} instead of hanging.
     # @note This method is thread-safe as it uses @native_kafka.with_inner synchronization
     # @note Do NOT use this if `consumer_poll_set` was set to `true`
     def events_poll_nb_each
       closed_consumer_check(__method__)
 
+      # The marker covers the whole drain loop, so we set it once per call and not once per poll.
+      # It covers the user block too: a `close` from there could not finish anyway, because
+      # `#close` waits for this method to return, so the error replaces a hang.
       @native_kafka.with_inner do |inner|
-        loop do
-          count = Rdkafka::Bindings.rd_kafka_poll_nb(inner, 0)
-          break if count.zero?
-          break if yield(count) == :stop
+        with_callback_fiber do
+          loop do
+            count = Rdkafka::Bindings.rd_kafka_poll_nb(inner, 0)
+            break if count.zero?
+            break if yield(count) == :stop
+          end
         end
       end
     end
@@ -283,8 +289,9 @@ module Rdkafka
     # @return [nil]
     # @raise [Rdkafka::CloseInCallbackError] When called from a callback that runs inside one of the
     #   consumer's own calls - the statistics, error, OAuthBearer token refresh, rebalance or
-    #   offset commit callback. That call is below close on the stack and cannot finish while close
-    #   waits, so close fails fast and leaves the consumer open for a close after the callback.
+    #   offset commit callback, or the block passed to {#events_poll_nb_each}. That call is below
+    #   close on the stack and cannot finish while close waits, so close fails fast and leaves the
+    #   consumer open for a close after the callback.
     def close
       return if closed?
       raise Rdkafka::CloseInCallbackError if Rdkafka::Config.in_callback_of?(self)

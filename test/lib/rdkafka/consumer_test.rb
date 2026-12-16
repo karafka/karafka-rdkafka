@@ -2962,6 +2962,55 @@ describe Rdkafka::Consumer do
       assert_equal(3, iterations)
     end
 
+    it "raises CloseInCallbackError instead of hanging when close runs inside the user block" do
+      # The block only runs when a poll served events, so the stub makes the loop reach it.
+      Rdkafka::Bindings.stubs(:rd_kafka_poll_nb).returns(1, 0)
+      outcome = nil
+
+      # On its own thread so that a regression fails on the bounded join instead of hanging
+      # the suite until its global timeout.
+      poller = Thread.new do
+        consumer.events_poll_nb_each { |_count| consumer.close }
+        outcome = :closed
+      rescue => e
+        outcome = e.class
+      end
+
+      refute_nil(poller.join(10), "close from the user block must not hang")
+      assert_equal(Rdkafka::CloseInCallbackError, outcome)
+      assert_same(false, consumer.closed?, "the rejected close must leave the consumer open")
+    ensure
+      poller&.kill
+    end
+
+    it "closes after the block returns" do
+      Rdkafka::Bindings.stubs(:rd_kafka_poll_nb).returns(1, 0)
+
+      consumer.events_poll_nb_each { |_count| }
+
+      consumer.close
+
+      assert_same(true, consumer.closed?)
+    end
+
+    it "waits for the drain to return when close runs from another thread" do
+      Rdkafka::Bindings.stubs(:rd_kafka_poll_nb).returns(1, 0)
+      closer = nil
+
+      consumer.events_poll_nb_each do |_count|
+        closer = Thread.new { consumer.close }
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
+        while closer.status != "sleep" && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          sleep(0.01)
+        end
+
+        assert_same(false, consumer.closed?, "close from another thread must wait for the drain")
+      end
+
+      refute_nil(closer.join(10), "the waiting close must finish once the drain returns")
+      assert_same(true, consumer.closed?)
+    end
+
     context "when consumer is closed" do
       before { consumer.close }
 

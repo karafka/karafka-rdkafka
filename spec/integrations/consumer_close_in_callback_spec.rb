@@ -4,14 +4,15 @@
 # of the consumer's own calls raises `Rdkafka::CloseInCallbackError` at once instead of hanging, and
 # that the consumer can still be closed after the callback returns.
 #
-# Two callbacks are covered:
+# Three cases are covered:
 # - the statistics callback, which fires while `poll` serves the consumer queue;
-# - the rebalance callback, which fires when a subscription receives its first assignment.
+# - the rebalance callback, which fires when a subscription receives its first assignment;
+# - the block passed to `events_poll_nb_each`, which runs while that method drains the queue.
 #
 # Requires a running Kafka broker at 127.0.0.1:9092.
 #
 # Exit codes:
-# - 0: both callbacks raised `CloseInCallbackError`, left the consumer open, and it closed afterwards
+# - 0: all three raised `CloseInCallbackError`, left the consumer open, and it closed afterwards
 # - 1: an assertion failed or a close hung
 
 require "rdkafka"
@@ -98,3 +99,36 @@ assert(!rebalance_consumer.closed?, "consumer must stay open after the rejected 
 
 rebalance_consumer.close
 assert(rebalance_consumer.closed?, "consumer must close after the callback returns", hard: true)
+
+# Close from the block passed to `events_poll_nb_each`. The statistics callback makes the drain
+# serve events, so the block runs without any stubbing.
+poll_config = Rdkafka::Config.new(
+  "bootstrap.servers": BOOTSTRAP,
+  "group.id": "consumer-close-in-callback-events-poll-#{SecureRandom.hex(4)}",
+  "statistics.interval.ms": 100
+)
+poll_config.consumer_poll_set = false
+poll_consumer = poll_config.consumer
+poll_outcome = nil
+
+within(POLL_TIMEOUT + 5) do
+  deadline = Time.now + POLL_TIMEOUT
+  while poll_outcome.nil? && Time.now < deadline
+    poll_consumer.events_poll_nb_each do |_count|
+      begin
+        poll_consumer.close
+        poll_outcome = :closed
+      rescue => e
+        poll_outcome = e.class
+      end
+      :stop
+    end
+  end
+end
+
+assert(!poll_outcome.nil?, "events_poll_nb_each block did not run within #{POLL_TIMEOUT}s", hard: true)
+assert_equal(Rdkafka::CloseInCallbackError, poll_outcome, "close from the events_poll_nb_each block", hard: true)
+assert(!poll_consumer.closed?, "consumer must stay open after the rejected close", hard: true)
+
+poll_consumer.close
+assert(poll_consumer.closed?, "consumer must close after the block returns", hard: true)

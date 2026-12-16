@@ -3,6 +3,7 @@
 ## 0.32.5 (Unreleased)
 - **[Breaking]** Raise `Rdkafka::CloseInCallbackError` from `Consumer#close` and `Producer#close` called from one of that client's own callbacks, instead of hanging (consumer) or raising `ThreadError` (producer), and leave the client open to close after the callback returns.
 - [Fix] Make `ShareConsumer#close` called from one of the consumer's own callbacks (statistics, error, OAuthBearer token refresh or acknowledgement commit) raise `Rdkafka::CloseInCallbackError` instead of hanging, and leave the consumer open so the caller closes it after returning from the callback.
+- [Fix] Make `Consumer#close` called from the block passed to that consumer's `#events_poll_nb_each` raise `Rdkafka::CloseInCallbackError` instead of hanging, and leave the consumer open.
 
 ## 0.32.4 (2026-12-15)
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
