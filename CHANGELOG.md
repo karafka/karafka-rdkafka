@@ -1,7 +1,7 @@
 # Rdkafka Changelog
 
 ## 0.32.5 (Unreleased)
-- [Enhancement] Release a call from a thread other than the client's owner (e.g. offsets stored from a worker thread) without `Thread.handle_interrupt`, falling back to the masked release only when an interrupt cuts it short. This removes most of the per-call cost `0.32.1` added to such calls, for both `NativeKafka` and `ShareConsumer`.
+- [Enhancement] Remove most of the per-call cost `0.32.1` added to calls from a thread other than the client's owner (e.g. offsets stored from a worker thread), for both `NativeKafka` and `ShareConsumer`.
 
 ## 0.32.4 (2026-12-15)
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
