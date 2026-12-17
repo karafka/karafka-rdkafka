@@ -610,8 +610,10 @@ module Rdkafka
     # @return [nil]
     # @raise [RdkafkaError] When closing or destroying reported an error. librdkafka leaves the
     #   instance intact in that case, so the consumer keeps its native handle and `close` can be
-    #   retried (for example after returning from the acknowledgement commit callback, from
-    #   within which closing is rejected).
+    #   retried.
+    # @note Do not call it from one of this consumer's own callbacks (statistics, error, OAuthBearer
+    #   token refresh or acknowledgement commit): they run inside one of its calls, which close
+    #   waits for, so it never returns. Close the consumer after the callback has returned.
     def close
       return if closed?
 
@@ -643,12 +645,7 @@ module Rdkafka
       # calls out.
       @operations_done.wait(@access_mutex) until @operations_in_progress.zero?
 
-      wait_for_owner_operations(
-        @access_mutex,
-        @operations_done,
-        "close the share consumer",
-        block_in_own_operation: true
-      )
+      wait_for_owner_operations(@access_mutex, @operations_done, "close the share consumer")
 
       native = @state.native
 
