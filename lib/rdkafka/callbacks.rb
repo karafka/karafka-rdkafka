@@ -309,8 +309,8 @@ module Rdkafka
           return if @@current_pid == ::Process.pid
 
           if const_defined?(:BackgroundEventCallbackFunction, false)
-            send(:remove_const, :BackgroundEventCallbackFunction)
-            send(:remove_const, :DeliveryCallbackFunction)
+            remove_const(:BackgroundEventCallbackFunction)
+            remove_const(:DeliveryCallbackFunction)
           end
 
           # FFI Function used for Create Topic and Delete Topic callbacks

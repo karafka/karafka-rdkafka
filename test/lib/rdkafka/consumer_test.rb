@@ -272,7 +272,7 @@ describe Rdkafka::Consumer do
 
         # 5. seek over one message
         fake_msg = message.dup
-        fake_msg.instance_variable_set(:@offset, fake_msg.offset + 2)
+        fake_msg.stubs(:offset).returns(message.offset + 2)
         consumer.seek(fake_msg)
 
         # 6. ensure that only one message is available
