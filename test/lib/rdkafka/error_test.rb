@@ -276,7 +276,7 @@ describe Rdkafka::RdkafkaError do
 
     after do
       # Only close if not already marked for cleanup (fatal error tests mark for cleanup)
-      producer.close unless producer.instance_variable_get(:@native_kafka).closed?
+      producer.close unless producer.closed?
     end
 
     it "discovers underlying fatal error when client_ptr provided" do
