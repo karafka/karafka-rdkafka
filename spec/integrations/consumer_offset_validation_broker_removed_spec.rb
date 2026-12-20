@@ -32,9 +32,9 @@ def now
   Process.clock_gettime(Process::CLOCK_MONOTONIC)
 end
 
-def receive(consumer, count, timeout_in_seconds)
+def receive(consumer, count, timeout_ms)
   received = 0
-  deadline = now + timeout_in_seconds
+  deadline = now + (timeout_ms / 1_000.0)
 
   while received < count && now <= deadline
     received += 1 if consumer.poll(100)
@@ -75,7 +75,7 @@ ROUNDS.times do |round|
 
       assert_equal(
         PARTITIONS,
-        receive(consumer, PARTITIONS, 20),
+        receive(consumer, PARTITIONS, 20_000),
         "round #{round}: messages received before the leader move"
       )
 
@@ -95,7 +95,7 @@ ROUNDS.times do |round|
 
       assert_equal(
         PARTITIONS,
-        receive(consumer, PARTITIONS, 30),
+        receive(consumer, PARTITIONS, 30_000),
         "round #{round}: messages received after broker 3 left the metadata",
         hard: true
       )
