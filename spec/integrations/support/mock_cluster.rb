@@ -26,6 +26,7 @@ class MockCluster
     offset_commit: 8,
     offset_fetch: 9,
     leave_group: 13,
+    offset_for_leader_epoch: 23,
     share_group_heartbeat: 76
   }.freeze
 
@@ -52,6 +53,8 @@ class MockCluster
     attach_function :rd_kafka_mock_cluster_destroy, %i[pointer], :void
     attach_function :rd_kafka_mock_cluster_bootstraps, %i[pointer], :string
     attach_function :rd_kafka_mock_topic_create, %i[pointer string int int], :int
+    attach_function :rd_kafka_mock_partition_set_leader, %i[pointer string int32 int32], :int
+    attach_function :rd_kafka_mock_broker_remove_from_metadata, %i[pointer int32], :int
     attach_function :rd_kafka_mock_push_request_errors_array, %i[pointer int16 size_t pointer], :void
     attach_function(
       :rd_kafka_mock_broker_push_request_error_rtts,
@@ -102,6 +105,32 @@ class MockCluster
     response = Bindings.rd_kafka_mock_topic_create(
       @cluster, topic_name, partition_count, replication_factor
     )
+
+    raise Rdkafka::RdkafkaError.new(response) unless response.zero?
+  end
+
+  # Makes a broker the partition leader and bumps the partition leader epoch
+  #
+  # @param topic_name [String] name of the topic
+  # @param partition [Integer] partition to move
+  # @param broker_id [Integer] id of the new leader
+  # @raise [Rdkafka::RdkafkaError] when the leader cannot be set
+  def move_partition_leader(topic_name, partition, broker_id)
+    response = Bindings.rd_kafka_mock_partition_set_leader(
+      @cluster, topic_name, partition, broker_id
+    )
+
+    raise Rdkafka::RdkafkaError.new(response) unless response.zero?
+  end
+
+  # Hides a broker from Metadata responses and moves its partitions to other brokers, keeping
+  # its connections open. Clients then decommission the broker and fail the requests they still
+  # wait for on it with `destroy_broker`.
+  #
+  # @param broker_id [Integer] id of the broker to hide
+  # @raise [Rdkafka::RdkafkaError] when the broker cannot be hidden
+  def remove_broker_from_metadata(broker_id)
+    response = Bindings.rd_kafka_mock_broker_remove_from_metadata(@cluster, broker_id)
 
     raise Rdkafka::RdkafkaError.new(response) unless response.zero?
   end
