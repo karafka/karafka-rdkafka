@@ -3,7 +3,7 @@
 ## 0.32.5 (Unreleased)
 - [Maintenance] Drop the special wait `ShareConsumer#close` used when called from one of the consumer's own callbacks. Such a close still never returns, but now logs the waiting warning. Do not close a share consumer from its own callbacks.
 - [Enhancement] Remove most of the per-call cost `0.32.1` added to calls from a thread other than the client's owner (e.g. offsets stored from a worker thread), for both `NativeKafka` and `ShareConsumer`.
-- [Fix] Stop a consumer from hanging for good (no more messages, statistics or callbacks) when it loses a broker while it validates its partition positions on it, e.g. after all brokers were down, by patching the bundled librdkafka (confluentinc/librdkafka#5476).
+- [Patch] Stop a consumer from hanging for good (no more messages, statistics or callbacks) when it loses a broker while it validates its partition positions on it, e.g. after all brokers were down, by patching the bundled librdkafka (confluentinc/librdkafka#5476).
 
 ## 0.32.4 (2026-12-15)
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
