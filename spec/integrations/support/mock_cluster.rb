@@ -162,19 +162,20 @@ class MockCluster
     )
   end
 
-  # Delays the responses to the next requests of the given API on every broker. A delayed
+  # Delays the responses to the next requests of the given API on the given brokers. A delayed
   # response also holds back the later responses on its connection.
   #
   # @param api [Symbol] request API, a key of `API_KEYS`
   # @param delay_ms [Integer] how long each response is delayed
   # @param count [Integer] number of requests per broker to delay
+  # @param broker_ids [Enumerable<Integer>] brokers that delay their responses, all by default
   # @raise [KeyError] when the API is unknown
   # @raise [Rdkafka::RdkafkaError] when the delays cannot be set
-  def delay_requests(api, delay_ms, count: 1)
+  def delay_requests(api, delay_ms, count: 1, broker_ids: 1..@broker_count)
     api_key = API_KEYS.fetch(api)
     delays = Array.new(count) { [:int, 0, :int, delay_ms] }.flatten
 
-    (1..@broker_count).each do |broker_id|
+    broker_ids.each do |broker_id|
       response = Bindings.rd_kafka_mock_broker_push_request_error_rtts(
         @cluster, broker_id, api_key, count, *delays
       )
