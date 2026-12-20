@@ -11,22 +11,30 @@
 # `dist/patches/rdkafka_offset_leader_epoch_deadlock.patch` for it.
 #
 # The mock cluster moves the partitions off the removed broker before that broker's thread gets to
-# them, so this scenario does not force the deadlock itself. It runs the patched error path for
-# every partition and checks that the consumer recovers from it.
+# them, so this scenario does not force the deadlock itself. It checks, from the consumer's `fetch`
+# debug log, that the patched error path ran in every round, and that the consumer recovers from it.
 #
 # Uses librdkafka's mock cluster, so it needs no Kafka broker.
 #
 # Exit codes:
-# - 0: in every round the consumer received the messages produced after the broker was removed
+# - 0: in every round OffsetForLeaderEpoch requests failed with `destroy_broker` and the consumer
+#   received the messages produced after the broker was removed
 # - 1: otherwise (with a deadlocked client it exits without closing, as `close` would never return)
 
 require_relative "support/mock_cluster"
+require "logger"
 require "securerandom"
+require "stringio"
 require_relative "support/assert"
 
 PARTITIONS = 64
 ROUNDS = 5
 OFFSET_FOR_LEADER_EPOCH_DELAY_MS = 2_000
+DESTROY_BROKER_FAILURE = "OffsetForLeaderEpoch requested failed: Local: Broker handle destroyed"
+
+log = StringIO.new
+Rdkafka::Config.logger = Logger.new(log)
+Rdkafka::Config.ensure_log_thread
 
 def now
   Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -53,7 +61,8 @@ ROUNDS.times do |round|
     consumer = cluster.config(
       "group.id": "it-consumer-offset-validation-broker-removed-#{SecureRandom.hex(6)}",
       "topic.metadata.refresh.interval.ms": 200,
-      "enable.auto.commit": false
+      "enable.auto.commit": false,
+      debug: "fetch"
     ).consumer
 
     produce = lambda do
@@ -90,6 +99,7 @@ ROUNDS.times do |round|
         "round #{round}: no OffsetForLeaderEpoch request after the leader move"
       )
 
+      failures_before = log.string.scan(DESTROY_BROKER_FAILURE).size
       cluster.remove_broker_from_metadata(3)
       produce.call
 
@@ -98,6 +108,11 @@ ROUNDS.times do |round|
         receive(consumer, PARTITIONS, 30_000),
         "round #{round}: messages received after broker 3 left the metadata",
         hard: true
+      )
+
+      assert(
+        log.string.scan(DESTROY_BROKER_FAILURE).size > failures_before,
+        "round #{round}: no OffsetForLeaderEpoch request failed with destroy_broker"
       )
     ensure
       consumer.close
