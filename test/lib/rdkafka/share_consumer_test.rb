@@ -779,7 +779,7 @@ describe Rdkafka::ShareConsumer do
         extend FFI::Library
 
         ffi_lib FFI::Library::LIBC
-        attach_function :usleep, [:uint], :int, blocking: true
+        attach_function :sleep, [:uint], :uint, blocking: true
       end
     end
 
@@ -792,7 +792,8 @@ describe Rdkafka::ShareConsumer do
       # Park each worker inside the native call `#subscription` makes, so the kill lands there
       Rdkafka::Bindings.stubs(:rd_kafka_share_subscription).with do |*|
         entered << true
-        libc.usleep(500_000)
+        # long enough that entering all workers plus the wait below stays inside the call on a slow runner
+        libc.sleep(3)
         true
       end.returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE)
     end
