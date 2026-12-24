@@ -770,6 +770,50 @@ describe Rdkafka::ShareConsumer do
     end
   end
 
+  # Real threads and no TracePoint, so this also runs on JRuby, which cannot stop a blocking native
+  # call and delivers the kill only after the call returns
+  describe "#with_native when the calling thread is killed in a blocking native call" do
+    let(:entered) { Queue.new }
+    let(:libc) do
+      Module.new do
+        extend FFI::Library
+
+        ffi_lib FFI::Library::LIBC
+        attach_function :sleep, [:uint], :uint, blocking: true
+      end
+    end
+
+    before do
+      # `let` is not thread-safe: build these before the workers share them
+      share_consumer
+      entered
+      libc
+
+      # Park each worker inside the native call `#subscription` makes, so the kill lands there
+      Rdkafka::Bindings.stubs(:rd_kafka_share_subscription).with do |*|
+        entered << true
+        # long enough that entering all workers plus the wait below stays inside the call on a slow runner
+        libc.sleep(3)
+        true
+      end.returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE)
+    end
+
+    it "lets close finish" do
+      workers = Array.new(20) { Thread.new { share_consumer.subscription } }
+
+      workers.size.times { assert_same(true, entered.pop(timeout: 5)) }
+      # `entered` is filled just before the blocking call starts
+      sleep(0.1)
+
+      workers.each(&:kill)
+      workers.each(&:join)
+      # A killed thread has no value; a worker that finished the call raises instead
+      assert_equal([nil] * 20, workers.map(&:value))
+
+      assert_close_finishes(share_consumer)
+    end
+  end
+
   # Trap handlers run only on the main thread, so the example itself calls `#with_native` and a
   # TracePoint sends the signal at an exact point of it. Another thread that stays alive owns the
   # share consumer, so the calls of the main thread take the full protocol.
