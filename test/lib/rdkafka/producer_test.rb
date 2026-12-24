@@ -961,6 +961,21 @@ describe Rdkafka::Producer do
     end
   end
 
+  it "delivers a header with a long name and an array of values unchanged" do
+    headers = { "long name" * 1_000 => Array.new(20) { |i| "value#{i}" }, "other" => %w[a b] }
+    report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
+
+    assert_equal(headers, wait_for_message(topic: topic, delivery_report: report).headers)
+  end
+
+  it "keeps the message buffer after a header with a long name and an array of values" do
+    message = { topic: topic, payload: "payload", headers: { "x" * 10_000 => ["value"] * 60 } }
+    first = producer.produce(**message)
+    described_class::MessageBuffer.expects(:new).never
+
+    [first, producer.produce(**message)].each { |handle| assert_nil(handle.wait.error) }
+  end
+
   it "produces the next message unchanged after a header raised" do
     exploding = Object.new
     exploding.define_singleton_method(:to_s) { raise("boom") }

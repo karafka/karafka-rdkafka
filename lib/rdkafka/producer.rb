@@ -757,7 +757,7 @@ module Rdkafka
     # @param payload_size [Integer]
     # @param key [String, #to_ptr, nil]
     # @param key_size [Integer]
-    # @param partition [Integer]
+    # @param partition [Integer, #to_int]
     # @param timestamp [Integer] timestamp in milliseconds, 0 for the current time
     # @param delivery_handle [DeliveryHandle]
     # @param headers [Hash{String => String, Array<String>}, nil]

@@ -48,7 +48,7 @@ module Rdkafka
 
       class << self
         # Takes the buffer of the current fiber, or a new one when it is in use. A `#to_s` of a
-        # header or a signal trap can produce another message while this one is being built.
+        # header can produce another message while this one is being built.
         #
         # @return [MessageBuffer] empty buffer that belongs to the caller until {.release}
         def acquire
@@ -86,6 +86,8 @@ module Rdkafka
         @arena_address = @arena.address
         @arena_used = 0
         @full_arenas = []
+        @name = nil
+        @name_address = 0
       end
 
       # Empties the buffer
@@ -93,6 +95,7 @@ module Rdkafka
         @count = 0
         @arena_used = 0
         @full_arenas.clear
+        @name = nil
       end
 
       # @return [Boolean] is the buffer small enough to be kept
@@ -143,16 +146,24 @@ module Rdkafka
         @entries.put_ulong(offset + BYTES_SIZE_OFFSET, bytes.bytesize)
       end
 
+      # The values of one header come with the same name object, which is copied only once: a long
+      # name with many values would otherwise take far more memory than the message has bytes.
+      #
       # @param name [String]
       # @param value [String]
       # @raise [ArgumentError] when the name contains a null character
       def add_header(name, value)
-        # librdkafka reads the name up to the first null, so it would be cut short
-        raise ArgumentError.new("string contains null byte") if null_character?(name)
+        unless name.equal?(@name)
+          # librdkafka reads the name up to the first null, so it would be cut short
+          raise ArgumentError.new("string contains null byte") if null_character?(name)
+
+          @name_address = copy(name)
+          @name = name
+        end
 
         offset = add_entry(Bindings::RD_KAFKA_VTYPE_HEADER)
 
-        @entries.put_ulong(offset, copy(name))
+        @entries.put_ulong(offset, @name_address)
         @entries.put_ulong(offset + HEADER_VALUE_OFFSET, copy(value))
         @entries.put_long(offset + HEADER_SIZE_OFFSET, value.bytesize)
       end

@@ -71,6 +71,26 @@ describe Rdkafka::Producer::MessageBuffer do
       assert_equal(["name", "va\0lue"], header_at(0))
     end
 
+    it "copies the name of a header with several values once" do
+      name = "long name" * 1_000
+      values = Array.new(20) { |i| "value#{i}" }
+      values.each { |value| buffer.add_header(name, value) }
+      buffer.add_header("other", "value")
+
+      assert_equal(values.map { |value| [name, value] } + [["other", "value"]], Array.new(21) { |i| header_at(i) })
+      assert_equal(1, Array.new(20) { |i| entry(i)[:value][:header][:name].address }.uniq.size)
+    end
+
+    it "copies the same name again for the next message" do
+      name = "name"
+      buffer.add_header(name, "value")
+      buffer.reset
+      buffer.add_bytes(value_type, "overwrites the first message")
+      buffer.add_header(name, "value")
+
+      assert_equal(["name", "value"], header_at(1))
+    end
+
     it "does not move the entries of a message it reserved room for" do
       # With the 7 other entries this is one more than an array of 1024 entries holds
       buffer.reserve(1_018)
@@ -184,14 +204,10 @@ describe Rdkafka::Producer::MessageBuffer do
     end
 
     it "does not share a buffer between fibers of a thread" do
-      buffers = Array.new(2) do
-        in_new_fiber do
-          described_class.release(described_class.new)
-          described_class.acquire
-        end
-      end
+      released = described_class.new
+      in_new_fiber { described_class.release(released) }
 
-      refute_same(*buffers)
+      refute_same(released, in_new_fiber { described_class.acquire })
     end
 
     it "keeps a buffer that held the largest content it is meant for" do
