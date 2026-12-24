@@ -146,8 +146,8 @@ module Rdkafka
         @entries.put_ulong(offset + BYTES_SIZE_OFFSET, bytes.bytesize)
       end
 
-      # The values of one header come with the same name object, which is copied only once: a long
-      # name with many values would otherwise take far more memory than the message has bytes.
+      # The values of one header come with the same name object, which is copied only once, because
+      # the size compared with {MAX_CONTENT_SIZE} also counts it once.
       #
       # @param name [String]
       # @param value [String]

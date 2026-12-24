@@ -673,7 +673,7 @@ module Rdkafka
     # message.
     #
     # @param headers [Hash, nil]
-    # @yieldparam size [Integer] number of bytes in the names and values
+    # @yieldparam size [Integer] number of bytes in the names, once per header, and in the values
     # @yieldparam count [Integer] number of headers, where each value of an array is one
     def measure_headers(headers)
       return if !headers || headers.empty?
