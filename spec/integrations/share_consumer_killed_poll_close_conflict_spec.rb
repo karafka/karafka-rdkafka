@@ -3,16 +3,13 @@
 # This integration test verifies that `ShareConsumer#close` keeps raising `conflict` after a thread
 # was killed inside `ShareConsumer#poll`.
 #
-# librdkafka marks the share handle in use for the duration of a call (`rd_kafka_share_acquire`)
-# and clears the mark when the call returns (`rd_kafka_share_release`). On MRI a pending
-# `Thread#kill` is delivered as librdkafka serves a queued callback inside the call, before the
-# callback body runs, so no Ruby rescue can catch it: the kill unwinds the native call and the
-# release never runs. The mark stays set, every later gated call raises `conflict` - including the
-# ones `#close` makes - and the consumer can never be closed.
+# The kill lands at the invocation boundary of a callback librdkafka serves inside the call, before
+# the callback body runs, so no Ruby rescue can catch it: it unwinds the native call and
+# `rd_kafka_share_release` never runs, leaving the mark taken by `rd_kafka_share_acquire` set.
 #
-# `Thread#raise` and `Timeout` did not leave the mark on MRI 4.0: MRI defers their delivery out of
-# the blocking call, so the release runs. Not asserted here. JRuby delivers the kill only after
-# the call returns too, so this holds on MRI only.
+# `Thread#raise` and `Timeout` do not leave the mark: MRI delivers them only after the blocking
+# call returns, so the release runs. Not asserted here. JRuby delivers the kill after the call
+# returns too, so this holds on MRI only.
 #
 # No broker is required: `poll` waits on the local queue, and the connection failures to the dead
 # bootstrap address queue the error callback inside the call.
@@ -29,7 +26,7 @@ $stdout.sync = true
 exit(0) unless RUBY_ENGINE == "ruby"
 
 POLL_TIMEOUT_MS = 2_000
-SECOND_CLOSE_AFTER = 2
+SECOND_CLOSE_AFTER_MS = 2_000
 
 consumer = Rdkafka::Config.new(
   "bootstrap.servers": "127.0.0.1:9999",
@@ -62,13 +59,13 @@ assert_equal(
   hard: true
 )
 
-sleep(SECOND_CLOSE_AFTER)
+sleep(SECOND_CLOSE_AFTER_MS / 1000.0)
 
 error = close_error(consumer)
 assert_equal(
   :conflict,
   error&.code,
-  "the close #{SECOND_CLOSE_AFTER}s later raised conflict (got #{error.inspect})",
+  "the close #{SECOND_CLOSE_AFTER_MS / 1000}s later raised conflict (got #{error.inspect})",
   hard: true
 )
 
