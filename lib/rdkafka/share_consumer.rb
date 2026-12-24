@@ -19,9 +19,13 @@ module Rdkafka
   #   and it is not recommended for production use.
   #
   # @note The share consumer handle is **not thread-safe by design** (matching KIP-932): use one
-  #   share consumer per thread. librdkafka rejects a call such as {#poll} or {#subscription} with
-  #   an `RdkafkaError` with code `conflict` only while another thread is inside such a call;
-  #   {#events_poll} and {#events_poll_nb} are never rejected. This class is deliberately not built
+  #   share consumer per thread. librdkafka marks the handle in use for the duration of a call such
+  #   as {#poll} or {#subscription} and rejects a concurrent call with an `RdkafkaError` with code
+  #   `conflict`; {#events_poll} and {#events_poll_nb} are never rejected. On MRI a `Thread#kill`
+  #   delivered while a call is in flight (for example when it lands as librdkafka serves a callback
+  #   inside a blocking {#poll}) unwinds that call before librdkafka clears the mark, so every
+  #   later call including {#close} keeps raising `conflict` and the handle can never be closed.
+  #   This class is deliberately not built
   #   on {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
   #   are all serviced from within {#poll}, or from {#events_poll} when the caller is not polling
   #   for records) and the native handle must never be used from a polling thread, so only the
