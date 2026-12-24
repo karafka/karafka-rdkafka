@@ -816,11 +816,10 @@ describe Rdkafka::Producer do
         let(:settings) { { "enable.idempotence": true } }
 
         it "raises the cause as a fatal error" do
-          producer.singleton_class.include(Rdkafka::Testing)
-          producer.trigger_test_fatal_error(47, "fenced")
+          producer.trigger_test_fatal_error(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH, "fenced")
           error = assert_raises(Rdkafka::RdkafkaError) { produce(size) }
 
-          assert_equal(47, error.rdkafka_response)
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH, error.rdkafka_response)
           assert_equal("test_fatal_error: fenced", error.broker_message)
           assert_same(true, error.fatal?)
         end
@@ -853,7 +852,7 @@ describe Rdkafka::Producer do
         ).wait
 
         messages = [inner_handle.wait, outer].map do |report|
-          wait_for_message(topic: topic, delivery_report: report, consumer: consumer)
+          wait_for_message(topic: topic, delivery_report: report)
         end
 
         assert_equal(["inner" * size, "outer" * size], messages.map(&:payload))
