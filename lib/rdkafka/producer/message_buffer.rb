@@ -12,7 +12,7 @@ module Rdkafka
       # Key under which the idle buffer is stored on the current fiber
       FIBER_KEY = :rdkafka_producer_message_buffer
 
-      # Payload and key bytes up to which copying them here is cheaper than a variadic call
+      # Payload, key and header bytes up to which copying them here is cheaper than a variadic call
       MAX_CONTENT_SIZE = 64 * 1024
 
       # Initial number of entries, enough for a message with 9 headers
@@ -21,7 +21,7 @@ module Rdkafka
       ARENA_CAPACITY = 4 * 1024
 
       # Largest number of entries a buffer may have to be kept for the next message
-      MAX_KEPT_ENTRIES_CAPACITY = 128
+      MAX_KEPT_ENTRIES_CAPACITY = 512
       # Largest arena in bytes a buffer may have to be kept for the next message
       MAX_KEPT_ARENA_CAPACITY = 2 * MAX_CONTENT_SIZE
 

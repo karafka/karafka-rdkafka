@@ -3,7 +3,7 @@
 ## 0.32.5 (Unreleased)
 - [Enhancement] Remove most of the per-call cost `0.32.1` added to calls from a thread other than the client's owner (e.g. offsets stored from a worker thread), for both `NativeKafka` and `ShareConsumer`.
 - [Enhancement] Bump the bundled MIT Kerberos (krb5) to `1.22.5` for security fixes. Ported from rdkafka-ruby (#1167).
-- [Enhancement] Lower the CPU cost of `Producer#produce` for messages with up to 64 KB of payload and key (about 30% less process CPU per small message), with 6 fewer allocations per message.
+- [Enhancement] Lower the CPU cost of `Producer#produce` for messages with up to 64 KB of payload, key and headers (about 30% less process CPU per small message), with 6 fewer allocations per message.
 - [Maintenance] Drop the special wait `ShareConsumer#close` used when called from one of the consumer's own callbacks. Such a close still never returns, but now logs the waiting warning. Do not close a share consumer from its own callbacks.
 
 ## 0.32.4 (2026-12-15)

@@ -198,10 +198,20 @@ describe Rdkafka::Producer::MessageBuffer do
       end
     end
 
+    it "keeps a buffer with 512 entries" do
+      in_new_fiber do
+        kept = described_class.acquire
+        512.times { kept.add_header("name", "value") }
+        described_class.release(kept)
+
+        assert_same(kept, described_class.acquire)
+      end
+    end
+
     it "drops a buffer with too many entries" do
       in_new_fiber do
         dropped = described_class.acquire
-        200.times { dropped.add_header("name", "value") }
+        513.times { dropped.add_header("name", "value") }
         described_class.release(dropped)
 
         refute_same(dropped, described_class.acquire)

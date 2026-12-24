@@ -757,7 +757,7 @@ describe Rdkafka::Producer do
     assert(producer.name.start_with?("rdkafka#producer-"))
   end
 
-  # Messages up to 64 KB of payload and key go through one native call, larger ones through another
+  # Messages up to 64 KB of payload, key and headers go through one native call, larger ones through another
   { "small" => 10, "large" => 100_000 }.each do |name, size|
     describe "#produce of a #{name} message when producing fails" do
       let(:settings) { {} }
@@ -897,16 +897,44 @@ describe Rdkafka::Producer do
       producer.produce(topic: "native_call_topic", **message).wait(raise_response_error: false)
     end
 
-    it "uses the non-variadic one for up to 64 KB of payload and key" do
+    it "uses the non-variadic one for up to 64 KB of payload, key and headers" do
       Rdkafka::Bindings.expects(:rd_kafka_producev).never
 
-      produce(payload: "x" * 65_000, key: "x" * 536)
+      produce(payload: "x" * 65_000, key: "x" * 500, headers: { "name" => "x" * 30, "a" => %w[b] })
     end
 
     it "uses the variadic one for more" do
       Rdkafka::Bindings.expects(:rd_kafka_produceva).never
 
       produce(payload: "x" * 65_000, key: "x" * 537)
+    end
+
+    {
+      "value" => { "name" => "x" * 65_533 },
+      "name" => { "x" * 65_533 => "name" },
+      "array of values" => { "name" => ["x" * 32_766, "x" * 32_767] }
+    }.each do |part, headers|
+      it "uses the variadic one for a header with a large #{part}" do
+        Rdkafka::Bindings.expects(:rd_kafka_produceva).never
+
+        produce(headers: headers)
+      end
+    end
+
+    it "converts a header that is not a String once" do
+      conversions = 0
+      header = Object.new
+      header.define_singleton_method(:to_s) { (conversions += 1).to_s }
+
+      produce(headers: { header => header, "array" => [header] })
+
+      assert_equal(3, conversions)
+    end
+
+    it "accepts headers as an Array of pairs" do
+      report = produce(headers: [["name", "value"]])
+
+      assert_equal(:msg_timed_out, report.error.code)
     end
 
     it "uses the variadic one for a partition that is not an Integer" do
