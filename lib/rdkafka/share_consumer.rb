@@ -19,13 +19,19 @@ module Rdkafka
   #   and it is not recommended for production use.
   #
   # @note The share consumer handle is **not thread-safe by design** (matching KIP-932): use one
-  #   share consumer per thread. librdkafka marks the handle in use for the duration of a call such
-  #   as {#poll} or {#subscription} and rejects a concurrent call with an `RdkafkaError` with code
-  #   `conflict`; {#events_poll} and {#events_poll_nb} are never rejected. On MRI a `Thread#kill`
-  #   delivered while a call is in flight (for example when it lands as librdkafka serves a callback
-  #   inside a blocking {#poll}) unwinds that call before librdkafka clears the mark, so every
-  #   later call including {#close} keeps raising `conflict` and the handle can never be closed.
-  #   This class is deliberately not built
+  #   share consumer per thread. librdkafka gates the handle on the calling thread for the duration
+  #   of a call such as {#poll} or {#subscription} and rejects a call from another thread with an
+  #   `RdkafkaError` with code `conflict`; {#events_poll} and {#events_poll_nb} are never rejected.
+  #   The gate is keyed by thread id and released when the call returns. On MRI a `Thread#kill`
+  #   delivered while a call is in flight (it lands at the boundary of a callback librdkafka serves
+  #   inside the call, before the callback body runs) would unwind that call before the gate is
+  #   released, stranding it on the killed thread's id: calls from other threads, including
+  #   {#close}, then keep raising `conflict` (a later thread passes the gate only if the OS happens
+  #   to reuse the killed thread's id). {#poll}, {#commit_sync}, {#commit_async} and {#close}
+  #   therefore defer a pending kill until the native call has returned and its native results are
+  #   released. `Thread#raise` and `Timeout` need no deferral: MRI delivers them inside the callback
+  #   being served and FFI absorbs them there, so the call completes and releases the gate (the
+  #   raised error itself can be lost). This class is deliberately not built
   #   on {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
   #   are all serviced from within {#poll}, or from {#events_poll} when the caller is not polling
   #   for records) and the native handle must never be used from a polling thread, so only the
@@ -59,6 +65,18 @@ module Rdkafka
     DEFER_INTERRUPTS = { Object => :never }.compare_by_identity.freeze
 
     private_constant :DEFER_INTERRUPTS
+
+    # Defers a pending `Thread#kill` for the duration of a native call that serves callbacks, so
+    # the kill cannot land at a callback boundary inside it and strand librdkafka's in-use gate
+    # on the killed thread (see the class doc).
+    #
+    # `Integer` only, because MRI queues a kill as an Integer: masking `Object` would also defer
+    # `Thread#raise` and `Timeout` until the call returns, which stops `Timeout.timeout` from
+    # firing inside user callbacks served during the call. Frozen and `compare_by_identity`, so
+    # MRI uses it without copying it on every call.
+    DEFER_KILL = { Integer => :never }.compare_by_identity.freeze
+
+    private_constant :DEFER_KILL
 
     # State shared with the GC finalizer. Carrying the registered acknowledgement commit FFI
     # function next to the native handle guarantees its native trampoline outlives the consumer
@@ -247,48 +265,53 @@ module Rdkafka
     #   records in explicit mode)
     def poll(timeout_ms = Defaults::SHARE_CONSUMER_POLL_TIMEOUT_MS)
       with_native(__method__) do |native|
-        messages_ptr = FFI::MemoryPointer.new(:pointer)
-        error_ptr = Rdkafka::Bindings.rd_kafka_share_poll(native, timeout_ms, messages_ptr)
+        # The mask defers a pending `Thread#kill` until the native call has returned and the
+        # batch below is destroyed, so the kill cannot strand librdkafka's in-use gate on this
+        # thread (see the class doc).
+        Thread.handle_interrupt(DEFER_KILL) do
+          messages_ptr = FFI::MemoryPointer.new(:pointer)
+          error_ptr = Rdkafka::Bindings.rd_kafka_share_poll(native, timeout_ms, messages_ptr)
 
-        # Destroys the native error and raises when it carries an actual error
-        Rdkafka::RdkafkaError.validate!(error_ptr)
+          # Destroys the native error and raises when it carries an actual error
+          Rdkafka::RdkafkaError.validate!(error_ptr)
 
-        batch = messages_ptr.read_pointer
+          batch = messages_ptr.read_pointer
 
-        next [] if batch.null?
+          next [] if batch.null?
 
-        begin
-          count = Rdkafka::Bindings.rd_kafka_messages_count(batch)
+          begin
+            count = Rdkafka::Bindings.rd_kafka_messages_count(batch)
 
-          Array.new(count) do |i|
-            message_ptr = Rdkafka::Bindings.rd_kafka_messages_get(batch, i)
-            native_message = Rdkafka::Bindings::Message.new(message_ptr)
+            Array.new(count) do |i|
+              message_ptr = Rdkafka::Bindings.rd_kafka_messages_get(batch, i)
+              native_message = Rdkafka::Bindings::Message.new(message_ptr)
 
-            # Only touch the error machinery for the rare record-level error entries
-            error = if native_message[:err] == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
-              nil
-            else
-              Rdkafka::RdkafkaError.build(native_message)
+              # Only touch the error machinery for the rare record-level error entries
+              error = if native_message[:err] == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR
+                nil
+              else
+                Rdkafka::RdkafkaError.build(native_message)
+              end
+
+              begin
+                Message.new(
+                  native_message,
+                  delivery_count: Rdkafka::Bindings.rd_kafka_message_delivery_count(message_ptr),
+                  error: error
+                )
+              rescue Rdkafka::RdkafkaError => e
+                # A message that fails to build (e.g. a header read error) is surfaced inline as an
+                # error rather than discarding the whole batch - including the messages already
+                # built - and raising, which would silently lose them. Mirrors how
+                # Consumer#poll_batch handles the same failure mode.
+                message_build_error(native_message, e)
+              end
             end
-
-            begin
-              Message.new(
-                native_message,
-                delivery_count: Rdkafka::Bindings.rd_kafka_message_delivery_count(message_ptr),
-                error: error
-              )
-            rescue Rdkafka::RdkafkaError => e
-              # A message that fails to build (e.g. a header read error) is surfaced inline as an
-              # error rather than discarding the whole batch - including the messages already
-              # built - and raising, which would silently lose them. Mirrors how
-              # Consumer#poll_batch handles the same failure mode.
-              message_build_error(native_message, e)
-            end
+          ensure
+            # Destroys the batch together with all the messages it contains. All message content
+            # has been copied into Ruby objects at this point.
+            Rdkafka::Bindings.rd_kafka_messages_destroy(batch)
           end
-        ensure
-          # Destroys the batch together with all the messages it contains. All message content
-          # has been copied into Ruby objects at this point.
-          Rdkafka::Bindings.rd_kafka_messages_destroy(batch)
         end
       end
     end
@@ -443,19 +466,24 @@ module Rdkafka
     # @raise [RdkafkaError] When the commit fails as a whole
     def commit_sync(timeout_ms = Defaults::SHARE_CONSUMER_COMMIT_SYNC_TIMEOUT_MS)
       with_native(__method__) do |native|
-        tpl_ptr = FFI::MemoryPointer.new(:pointer)
-        error_ptr = Rdkafka::Bindings.rd_kafka_share_commit_sync(native, timeout_ms, tpl_ptr)
+        # The mask defers a pending `Thread#kill` until the native call has returned and the
+        # results below are destroyed, so the kill cannot strand librdkafka's in-use gate on
+        # this thread (see the class doc).
+        Thread.handle_interrupt(DEFER_KILL) do
+          tpl_ptr = FFI::MemoryPointer.new(:pointer)
+          error_ptr = Rdkafka::Bindings.rd_kafka_share_commit_sync(native, timeout_ms, tpl_ptr)
 
-        Rdkafka::RdkafkaError.validate!(error_ptr)
+          Rdkafka::RdkafkaError.validate!(error_ptr)
 
-        native_tpl = tpl_ptr.read_pointer
+          native_tpl = tpl_ptr.read_pointer
 
-        next nil if native_tpl.null?
+          next nil if native_tpl.null?
 
-        begin
-          Rdkafka::Consumer::TopicPartitionList.from_native_tpl(native_tpl)
-        ensure
-          Rdkafka::Bindings.rd_kafka_topic_partition_list_destroy(native_tpl)
+          begin
+            Rdkafka::Consumer::TopicPartitionList.from_native_tpl(native_tpl)
+          ensure
+            Rdkafka::Bindings.rd_kafka_topic_partition_list_destroy(native_tpl)
+          end
         end
       end
     end
@@ -469,9 +497,13 @@ module Rdkafka
     # @raise [RdkafkaError] When enqueuing the commit fails
     def commit_async
       with_native(__method__) do |native|
-        error_ptr = Rdkafka::Bindings.rd_kafka_share_commit_async(native)
+        # The mask defers a pending `Thread#kill` until the native call has returned, so the
+        # kill cannot strand librdkafka's in-use gate on this thread (see the class doc).
+        Thread.handle_interrupt(DEFER_KILL) do
+          error_ptr = Rdkafka::Bindings.rd_kafka_share_commit_async(native)
 
-        Rdkafka::RdkafkaError.validate!(error_ptr)
+          Rdkafka::RdkafkaError.validate!(error_ptr)
+        end
       end
 
       nil
@@ -662,16 +694,25 @@ module Rdkafka
       #
       # The close step is skipped when librdkafka already considers the consumer closed
       # (e.g. a prior close attempt succeeded but its destroy failed and was retried).
-      if Rdkafka::Bindings.rd_kafka_share_consumer_closed(native).zero?
-        Rdkafka::RdkafkaError.validate!(Rdkafka::Bindings.rd_kafka_share_consumer_close(native))
+      #
+      # The mask covers the whole teardown: `rd_kafka_share_consumer_close` serves callbacks
+      # while it waits, and a `Thread#kill` delivered there would strand librdkafka's in-use
+      # gate on this thread (see the class doc). It must not fire between the steps either:
+      # between close and destroy it would leave a closed handle undestroyed, and between
+      # destroy and the state reset it would leave a destroyed handle behind a live consumer.
+      Thread.handle_interrupt(DEFER_KILL) do
+        if Rdkafka::Bindings.rd_kafka_share_consumer_closed(native).zero?
+          Rdkafka::RdkafkaError.validate!(Rdkafka::Bindings.rd_kafka_share_consumer_close(native))
+        end
+
+        Rdkafka::RdkafkaError.validate!(Rdkafka::Bindings.rd_kafka_share_destroy(native))
+
+        # Drop all references and the finalizer after destroy returned: the handle is live
+        # until then, and if destroy failed the finalizer must still tear it down
+        ObjectSpace.undefine_finalizer(self)
+        @state.native = nil
+        @state.ack_callback = nil
       end
-
-      Rdkafka::RdkafkaError.validate!(Rdkafka::Bindings.rd_kafka_share_destroy(native))
-
-      # The native handle is gone only now; drop all references and the finalizer
-      ObjectSpace.undefine_finalizer(self)
-      @state.native = nil
-      @state.ack_callback = nil
 
       nil
     end
