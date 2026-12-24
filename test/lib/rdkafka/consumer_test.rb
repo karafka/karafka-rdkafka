@@ -2943,12 +2943,13 @@ describe Rdkafka::Consumer do
       # poll_batch and discarded every message already built; now it is returned inline.
       # A prepended module cannot be removed, so it fails a build only while this test runs.
       state = { active: true, call: 0 }
+      timed_out = Rdkafka::Bindings::RD_KAFKA_RESP_ERR__TIMED_OUT
       Rdkafka::Consumer::Headers.singleton_class.prepend(
         Module.new do
           define_method(:from_native) do |native_message|
             if state[:active]
               state[:call] += 1
-              raise Rdkafka::RdkafkaError.new(-185, "Error reading message headers") if state[:call] == 2
+              raise Rdkafka::RdkafkaError.new(timed_out, "Error reading message headers") if state[:call] == 2
             end
 
             super(native_message)
