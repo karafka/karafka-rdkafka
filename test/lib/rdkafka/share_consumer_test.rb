@@ -783,36 +783,31 @@ describe Rdkafka::ShareConsumer do
       end
     end
 
-    # `#with_native` is private; expose it so the workers can run a block inside it
     before do
-      Rdkafka::ShareConsumer.class_eval { public :with_native }
-
       # `let` is not thread-safe: build these before the workers share them
       share_consumer
       entered
       libc
+
+      # Park each worker inside the native call `#subscription` makes, so the kill lands there
+      Rdkafka::Bindings.stubs(:rd_kafka_share_subscription).with do |*|
+        entered << true
+        libc.usleep(500_000)
+        true
+      end.returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE)
     end
 
-    after { Rdkafka::ShareConsumer.class_eval { private :with_native } }
-
     it "lets close finish" do
-      workers = Array.new(20) do
-        Thread.new do
-          share_consumer.with_native(:subscription) do
-            entered << true
-            libc.usleep(500_000)
-          end
-        end
-      end
+      workers = Array.new(20) { Thread.new { share_consumer.subscription } }
 
       workers.size.times { assert_same(true, entered.pop(timeout: 5)) }
-      # `entered` is filled just before the native call starts
+      # `entered` is filled just before the blocking call starts
       sleep(0.1)
 
       workers.each(&:kill)
       workers.each(&:join)
-
-      assert(workers.none?(&:alive?))
+      # A killed thread has no value; a worker that finished the call raises instead
+      assert_equal([nil] * 20, workers.map(&:value))
 
       assert_close_finishes(share_consumer)
     end
