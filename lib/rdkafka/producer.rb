@@ -580,53 +580,12 @@ module Rdkafka
       # close making `with_inner` raise `ClosedInnerError`, or a header value whose `#to_s` raises)
       # would orphan the handle in the registry forever, since nothing else will ever resolve it.
       begin
-        args = [
-          FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_RKT, FFI_POINTER, topic_ref,
-          FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_MSGFLAGS,
-          FFI_INT, Rdkafka::Bindings::RD_KAFKA_MSG_F_COPY,
-          FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_VALUE,
-          FFI_BUFFER_IN, payload, FFI_SIZE_T, payload_size,
-          FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_KEY, FFI_BUFFER_IN, key, FFI_SIZE_T, key_size,
-          FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_PARTITION, FFI_INT32, partition,
-          FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_TIMESTAMP, FFI_INT64, raw_timestamp,
-          FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_OPAQUE, FFI_POINTER, delivery_handle
-        ]
-
-        if headers && !headers.empty?
-          headers.each do |key0, value0|
-            key = key0.to_s
-            case value0
-            when Array
-              # Handle array of values per KIP-82
-              value0.each do |v|
-                value = v.to_s
-                args.push(
-                  FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_HEADER,
-                  FFI_STRING, key,
-                  FFI_POINTER, value,
-                  FFI_SIZE_T, value.bytesize
-                )
-              end
-            else
-              # Handle single value
-              value = value0.to_s
-              args.push(
-                FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_HEADER,
-                FFI_STRING, key,
-                FFI_POINTER, value,
-                FFI_SIZE_T, value.bytesize
-              )
-            end
-          end
-        end
-
-        args.push(FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_END)
-
         # Produce the message
-        response = @native_kafka.with_inner do |inner|
-          Rdkafka::Bindings.rd_kafka_producev(
-            inner,
-            *args
+        response = if bufferable?(payload, payload_size, key, key_size, partition)
+          produce_buffered(topic_ref, payload, key, partition, raw_timestamp, delivery_handle, headers)
+        else
+          produce_variadic(
+            topic_ref, payload, payload_size, key, key_size, partition, raw_timestamp, delivery_handle, headers
           )
         end
 
@@ -684,6 +643,137 @@ module Rdkafka
       raise Rdkafka::ClosedProducerError.new(method) if closed?
     end
     alias_method :closed_check, :closed_producer_check
+
+    # Large messages are cheaper to produce without the extra copy, and the variadic call accepts
+    # more types (e.g. a payload with `#to_ptr`)
+    #
+    # @param payload [Object]
+    # @param payload_size [Integer]
+    # @param key [Object]
+    # @param key_size [Integer]
+    # @param partition [Object]
+    # @return [Boolean] can the message go through {#produce_buffered}
+    def bufferable?(payload, payload_size, key, key_size, partition)
+      payload_size + key_size <= MessageBuffer::MAX_CONTENT_SIZE &&
+        (payload.nil? || payload.is_a?(String)) &&
+        (key.nil? || key.is_a?(String)) &&
+        partition.is_a?(Integer)
+    end
+
+    # Produces through `rd_kafka_produceva`, copying the message into a reusable buffer first
+    #
+    # @param topic_ref [FFI::Pointer] the topic handle
+    # @param payload [String, nil]
+    # @param key [String, nil]
+    # @param partition [Integer]
+    # @param timestamp [Integer] timestamp in milliseconds, 0 for the current time
+    # @param delivery_handle [DeliveryHandle]
+    # @param headers [Hash{String => String, Array<String>}, nil]
+    # @return [Integer] response code
+    def produce_buffered(topic_ref, payload, key, partition, timestamp, delivery_handle, headers)
+      buffer = MessageBuffer.acquire
+
+      begin
+        buffer.add_pointer(Rdkafka::Bindings::RD_KAFKA_VTYPE_RKT, topic_ref)
+        buffer.add_int32(Rdkafka::Bindings::RD_KAFKA_VTYPE_MSGFLAGS, Rdkafka::Bindings::RD_KAFKA_MSG_F_COPY)
+        buffer.add_bytes(Rdkafka::Bindings::RD_KAFKA_VTYPE_VALUE, payload) if payload
+        buffer.add_bytes(Rdkafka::Bindings::RD_KAFKA_VTYPE_KEY, key) if key
+        buffer.add_int32(Rdkafka::Bindings::RD_KAFKA_VTYPE_PARTITION, partition)
+        buffer.add_int64(Rdkafka::Bindings::RD_KAFKA_VTYPE_TIMESTAMP, timestamp)
+        buffer.add_pointer(Rdkafka::Bindings::RD_KAFKA_VTYPE_OPAQUE, delivery_handle)
+        each_header(headers) { |name, value| buffer.add_header(name, value) }
+
+        @native_kafka.with_inner do |inner|
+          error = Rdkafka::Bindings.rd_kafka_produceva(inner, buffer.entries, buffer.count)
+
+          error.null? ? Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR : produceva_error_code(error)
+        end
+      ensure
+        MessageBuffer.release(buffer)
+      end
+    end
+
+    # Reads the code of a `rd_kafka_produceva` error and destroys the error
+    #
+    # @param error [FFI::Pointer] `rd_kafka_error_t`
+    # @return [Integer] the code `rd_kafka_producev` returns for the same failure
+    def produceva_error_code(error)
+      # A fatal error has the code of its cause here, while `RdkafkaError.validate!` looks the cause
+      # up itself when it gets `RD_KAFKA_RESP_ERR__FATAL`
+      if Rdkafka::Bindings.rd_kafka_error_is_fatal(error).zero?
+        Rdkafka::Bindings.rd_kafka_error_code(error)
+      else
+        Rdkafka::Bindings::RD_KAFKA_RESP_ERR__FATAL
+      end
+    ensure
+      Rdkafka::Bindings.rd_kafka_error_destroy(error)
+    end
+
+    # Produces through the variadic `rd_kafka_producev`, which reads the payload and key without an
+    # extra copy
+    #
+    # @param topic_ref [FFI::Pointer] the topic handle
+    # @param payload [String, #to_ptr, nil]
+    # @param payload_size [Integer]
+    # @param key [String, #to_ptr, nil]
+    # @param key_size [Integer]
+    # @param partition [Integer]
+    # @param timestamp [Integer] timestamp in milliseconds, 0 for the current time
+    # @param delivery_handle [DeliveryHandle]
+    # @param headers [Hash{String => String, Array<String>}, nil]
+    # @return [Integer] response code
+    def produce_variadic(
+      topic_ref, payload, payload_size, key, key_size, partition, timestamp, delivery_handle, headers
+    )
+      args = [
+        FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_RKT, FFI_POINTER, topic_ref,
+        FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_MSGFLAGS,
+        FFI_INT, Rdkafka::Bindings::RD_KAFKA_MSG_F_COPY,
+        FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_VALUE,
+        FFI_BUFFER_IN, payload, FFI_SIZE_T, payload_size,
+        FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_KEY, FFI_BUFFER_IN, key, FFI_SIZE_T, key_size,
+        FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_PARTITION, FFI_INT32, partition,
+        FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_TIMESTAMP, FFI_INT64, timestamp,
+        FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_OPAQUE, FFI_POINTER, delivery_handle
+      ]
+
+      each_header(headers) do |name, value|
+        args.push(
+          FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_HEADER,
+          FFI_STRING, name,
+          FFI_POINTER, value,
+          FFI_SIZE_T, value.bytesize
+        )
+      end
+
+      args.push(FFI_INT, Rdkafka::Bindings::RD_KAFKA_VTYPE_END)
+
+      @native_kafka.with_inner do |inner|
+        Rdkafka::Bindings.rd_kafka_producev(
+          inner,
+          *args
+        )
+      end
+    end
+
+    # Yields the name and value of each header, once per value for an array of values (KIP-82)
+    #
+    # @param headers [Hash{String => String, Array<String>}, nil]
+    # @yieldparam name [String]
+    # @yieldparam value [String]
+    def each_header(headers)
+      return if !headers || headers.empty?
+
+      headers.each do |key, value|
+        name = key.to_s
+
+        if value.is_a?(Array)
+          value.each { |element| yield(name, element.to_s) }
+        else
+          yield(name, value.to_s)
+        end
+      end
+    end
 
     # Creates a librdkafka topic handle. Callers hold @topics_mutex.
     #
