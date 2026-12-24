@@ -71,6 +71,22 @@ describe Rdkafka::Producer::MessageBuffer do
       assert_equal(["name", "va\0lue"], header_at(0))
     end
 
+    it "does not move the entries of a message it reserved room for" do
+      # With the 7 other entries this is one more than an array of 1024 entries holds
+      buffer.reserve(1_018)
+      reserved = buffer.entries
+      1_025.times { buffer.add_header("name", "value") }
+
+      assert_same(reserved, buffer.entries)
+    end
+
+    it "does not grow for a message that fits" do
+      initial = buffer.entries
+      buffer.reserve(9)
+
+      assert_same(initial, buffer.entries)
+    end
+
     it "keeps the earlier entries when their number grows" do
       expected = Array.new(100) { |i| ["name#{i}", "value#{i}"] }
       expected.each { |name, value| buffer.add_header(name, value) }

@@ -15,6 +15,9 @@ module Rdkafka
       # Payload, key and header bytes up to which copying them here is cheaper than a variadic call
       MAX_CONTENT_SIZE = 64 * 1024
 
+      # Largest number of entries of a message without headers: topic, flags, payload, key,
+      # partition, timestamp and opaque
+      BASE_ENTRIES = 7
       # Initial number of entries, enough for a message with 9 headers
       ENTRIES_CAPACITY = 16
       # Initial size of the arena in bytes
@@ -39,8 +42,8 @@ module Rdkafka
       # Null character, not allowed in a header name
       NULL_CHARACTER = "\0"
 
-      private_constant :FIBER_KEY, :ENTRIES_CAPACITY, :ARENA_CAPACITY, :MAX_KEPT_ENTRIES_CAPACITY,
-        :MAX_KEPT_ARENA_CAPACITY, :ENTRY_SIZE, :VALUE_OFFSET, :BYTES_SIZE_OFFSET,
+      private_constant :FIBER_KEY, :BASE_ENTRIES, :ENTRIES_CAPACITY, :ARENA_CAPACITY,
+        :MAX_KEPT_ENTRIES_CAPACITY, :MAX_KEPT_ARENA_CAPACITY, :ENTRY_SIZE, :VALUE_OFFSET, :BYTES_SIZE_OFFSET,
         :HEADER_VALUE_OFFSET, :HEADER_SIZE_OFFSET, :NULL_CHARACTER
 
       class << self
@@ -95,6 +98,16 @@ module Rdkafka
       # @return [Boolean] is the buffer small enough to be kept
       def reusable?
         @arena_capacity <= MAX_KEPT_ARENA_CAPACITY && @entries_capacity <= MAX_KEPT_ENTRIES_CAPACITY
+      end
+
+      # Makes room for a whole message in one step, instead of doubling and copying the array many
+      # times when it has a lot of headers
+      #
+      # @param headers_count [Integer] number of headers of the message
+      def reserve(headers_count)
+        needed = BASE_ENTRIES + headers_count
+
+        grow_entries(needed) if needed > @entries_capacity
       end
 
       # @param type [Integer] `RD_KAFKA_VTYPE_*` with a pointer value
@@ -168,7 +181,7 @@ module Rdkafka
       # @param type [Integer] `RD_KAFKA_VTYPE_*`
       # @return [Integer] offset at which the value of the new entry goes
       def add_entry(type)
-        grow_entries if @count == @entries_capacity
+        grow_entries(@count + 1) if @count == @entries_capacity
 
         offset = @count * ENTRY_SIZE
         @entries.put_int(offset, type)
@@ -193,14 +206,17 @@ module Rdkafka
         @arena_address + offset
       end
 
-      # Doubles the number of entries
-      def grow_entries
-        used_size = @entries.size
-        entries = FFI::MemoryPointer.new(ENTRY_SIZE, @entries_capacity * 2, false)
-        entries.put_bytes(0, @entries.get_bytes(0, used_size))
+      # Doubles the number of entries until enough of them fit
+      #
+      # @param needed [Integer] number of entries that have to fit
+      def grow_entries(needed)
+        capacity = @entries_capacity * 2
+        capacity *= 2 while capacity < needed
+        entries = FFI::MemoryPointer.new(ENTRY_SIZE, capacity, false)
+        entries.put_bytes(0, @entries.get_bytes(0, @count * ENTRY_SIZE)) unless @count.zero?
 
         @entries = entries
-        @entries_capacity *= 2
+        @entries_capacity = capacity
       end
 
       # Starts a larger arena. The full one stays alive until {#reset}, because entries of this

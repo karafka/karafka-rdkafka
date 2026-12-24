@@ -921,6 +921,12 @@ describe Rdkafka::Producer do
       end
     end
 
+    it "reserves room for every header, with each value of an array as one" do
+      described_class::MessageBuffer.any_instance.expects(:reserve).with(5)
+
+      produce(headers: { "a" => "1", "b" => %w[2 3 4], "c" => 5, "d" => [] })
+    end
+
     it "converts a header that is not a String once" do
       conversions = 0
       header = Object.new

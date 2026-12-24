@@ -581,8 +581,17 @@ module Rdkafka
       # would orphan the handle in the registry forever, since nothing else will ever resolve it.
       begin
         # Produce the message
-        response = if bufferable?(payload, payload_size, key, key_size, partition, headers)
-          produce_buffered(topic_ref, payload, key, partition, raw_timestamp, delivery_handle, headers)
+        headers_size = 0
+        headers_count = 0
+        measure_headers(headers) do |size, count|
+          headers_size = size
+          headers_count = count
+        end
+
+        response = if bufferable?(payload, key, partition, payload_size + key_size + headers_size)
+          produce_buffered(
+            topic_ref, payload, key, partition, raw_timestamp, delivery_handle, headers, headers_count
+          )
         else
           produce_variadic(
             topic_ref, payload, payload_size, key, key_size, partition, raw_timestamp, delivery_handle, headers
@@ -648,39 +657,43 @@ module Rdkafka
     # more types (e.g. a payload with `#to_ptr`)
     #
     # @param payload [Object]
-    # @param payload_size [Integer]
     # @param key [Object]
-    # @param key_size [Integer]
     # @param partition [Object]
-    # @param headers [Hash, nil]
+    # @param content_size [Integer] number of bytes in the payload, key and headers
     # @return [Boolean] can the message go through {#produce_buffered}
-    def bufferable?(payload, payload_size, key, key_size, partition, headers)
+    def bufferable?(payload, key, partition, content_size)
       (payload.nil? || payload.is_a?(String)) &&
         (key.nil? || key.is_a?(String)) &&
         partition.is_a?(Integer) &&
-        payload_size + key_size + headers_size(headers) <= MessageBuffer::MAX_CONTENT_SIZE
+        content_size <= MessageBuffer::MAX_CONTENT_SIZE
     end
 
-    # Only counts Strings, because a `#to_s` of anything else must run once per message
+    # Yields the totals instead of returning them, because an Array would be one more allocation per
+    # message. The size only includes Strings, because a `#to_s` of anything else must run once per
+    # message.
     #
     # @param headers [Hash, nil]
-    # @return [Integer] number of bytes in the names and values of the headers
-    def headers_size(headers)
-      return 0 if !headers || headers.empty?
+    # @yieldparam size [Integer] number of bytes in the names and values
+    # @yieldparam count [Integer] number of headers, where each value of an array is one
+    def measure_headers(headers)
+      return if !headers || headers.empty?
 
       size = 0
+      count = 0
 
       headers.each do |name, value|
         size += name.bytesize if name.is_a?(String)
 
-        if value.is_a?(String)
-          size += value.bytesize
-        elsif value.is_a?(Array)
+        if value.is_a?(Array)
           value.each { |element| size += element.bytesize if element.is_a?(String) }
+          count += value.size
+        else
+          size += value.bytesize if value.is_a?(String)
+          count += 1
         end
       end
 
-      size
+      yield(size, count)
     end
 
     # Produces through `rd_kafka_produceva`, copying the message into a reusable buffer first
@@ -692,11 +705,15 @@ module Rdkafka
     # @param timestamp [Integer] timestamp in milliseconds, 0 for the current time
     # @param delivery_handle [DeliveryHandle]
     # @param headers [Hash{String => String, Array<String>}, nil]
+    # @param headers_count [Integer]
     # @return [Integer] response code
-    def produce_buffered(topic_ref, payload, key, partition, timestamp, delivery_handle, headers)
+    def produce_buffered(
+      topic_ref, payload, key, partition, timestamp, delivery_handle, headers, headers_count
+    )
       buffer = MessageBuffer.acquire
 
       begin
+        buffer.reserve(headers_count)
         buffer.add_pointer(Rdkafka::Bindings::RD_KAFKA_VTYPE_RKT, topic_ref)
         buffer.add_int32(Rdkafka::Bindings::RD_KAFKA_VTYPE_MSGFLAGS, Rdkafka::Bindings::RD_KAFKA_MSG_F_COPY)
         buffer.add_bytes(Rdkafka::Bindings::RD_KAFKA_VTYPE_VALUE, payload) if payload
