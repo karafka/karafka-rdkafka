@@ -240,7 +240,7 @@ describe Rdkafka::RdkafkaError do
       # Trigger a real fatal error using librdkafka's testing facility
       result = producer.trigger_test_fatal_error(error_code, "Test fatal error for build_fatal")
 
-      assert_equal(0, result)
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, result)
 
       # Build error from fatal error state
       producer.instance_variable_get(:@native_kafka).with_inner do |inner|
@@ -337,14 +337,14 @@ describe Rdkafka::RdkafkaError do
 
     it "returns false when no error (with client_ptr)" do
       result = producer.instance_variable_get(:@native_kafka).with_inner do |inner|
-        described_class.validate!(0, client_ptr: inner)
+        described_class.validate!(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, client_ptr: inner)
       end
 
       assert_same(false, result)
     end
 
     it "returns false when no error (without client_ptr)" do
-      result = described_class.validate!(0)
+      result = described_class.validate!(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR)
 
       assert_same(false, result)
     end

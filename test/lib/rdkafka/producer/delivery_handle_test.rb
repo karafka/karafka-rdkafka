@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 describe Rdkafka::Producer::DeliveryHandle do
-  let(:response) { 0 }
+  let(:response) { Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR }
 
   let(:handle) do
     described_class.new.tap do |handle|

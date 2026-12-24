@@ -499,14 +499,14 @@ describe Rdkafka::Consumer do
       native_kafka.stubs(:closed?).returns(false)
       native_kafka.stubs(:close).yields(inner)
       native_kafka.stubs(:with_inner).yields(inner)
-      Rdkafka::Bindings.stubs(:rd_kafka_consumer_close).returns(0)
+      Rdkafka::Bindings.stubs(:rd_kafka_consumer_close).returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR)
       Rdkafka::Bindings.stubs(:rd_kafka_name).returns("rdkafka#consumer-1")
       Rdkafka::Bindings.stubs(:rd_kafka_queue_destroy)
     end
 
     it "closes the consumer and destroys the consumer queue while closing the native client" do
       queue = FFI::MemoryPointer.new(:int)
-      Rdkafka::Bindings.expects(:rd_kafka_consumer_close).with(inner).returns(0)
+      Rdkafka::Bindings.expects(:rd_kafka_consumer_close).with(inner).returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR)
       Rdkafka::Bindings.expects(:rd_kafka_queue_destroy).with(queue)
       native_kafka.expects(:close).yields(inner)
 
@@ -2618,7 +2618,7 @@ describe Rdkafka::Consumer do
             principal_name: "kafka-cluster"
           )
 
-          assert_equal(0, response)
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, response)
         end
       end
 
@@ -2633,7 +2633,7 @@ describe Rdkafka::Consumer do
             }
           )
 
-          assert_equal(0, response)
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, response)
         end
       end
     end
@@ -3091,7 +3091,7 @@ describe Rdkafka::Consumer do
 
     it "returns messages and errors interleaved in arrival order" do
       err_msg = Rdkafka::Bindings::Message.new.tap { |m| m[:err] = 20 }
-      ok_msg = Rdkafka::Bindings::Message.new.tap { |m| m[:err] = 0 }
+      ok_msg = Rdkafka::Bindings::Message.new.tap { |m| m[:err] = Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR }
       ptr_err = err_msg.to_ptr
       ptr_ok = ok_msg.to_ptr
       buffer = FFI::MemoryPointer.new(:pointer, 2)
@@ -3228,7 +3228,7 @@ describe Rdkafka::Consumer do
 
     it "returns messages and errors interleaved in arrival order" do
       err_msg = Rdkafka::Bindings::Message.new.tap { |m| m[:err] = 20 }
-      ok_msg = Rdkafka::Bindings::Message.new.tap { |m| m[:err] = 0 }
+      ok_msg = Rdkafka::Bindings::Message.new.tap { |m| m[:err] = Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR }
       ptr_err = err_msg.to_ptr
       ptr_ok = ok_msg.to_ptr
       buffer = FFI::MemoryPointer.new(:pointer, 2)
