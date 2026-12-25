@@ -113,7 +113,7 @@ def test_rd_kafka_fatal_error_function
   end
 
   # Test 2: Should return error details after a fatal error is triggered
-  producer.trigger_test_fatal_error(47, "Test fatal error")
+  producer.trigger_test_fatal_error(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH, "Test fatal error")
 
   sleep 0.2
 
@@ -125,7 +125,7 @@ def test_rd_kafka_fatal_error_function
     return check_failed("fatal_error is nil after trigger_test_fatal_error(47)")
   end
 
-  unless result[:error_code] == 47
+  unless result[:error_code] == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH
     producer.close
     return check_failed("fatal_error code #{result[:error_code]}, expected 47")
   end
@@ -158,7 +158,7 @@ begin
 
   # Test fatal error remapping for common idempotent producer errors
   fatal_errors = [
-    [47, :invalid_producer_epoch, "Producer epoch is invalid (producer fenced)"],
+    [Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH, :invalid_producer_epoch, "Producer epoch is invalid (producer fenced)"],
     [59, :unknown_producer_id, "Producer ID is no longer valid"],
     [45, :out_of_order_sequence_number, "Sequence number desynchronization"],
     [90, :producer_fenced, "Producer has been fenced by newer instance"]
