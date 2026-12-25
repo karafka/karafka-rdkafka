@@ -5,7 +5,7 @@
 # primarily with idempotent and transactional producers when delivery guarantees cannot be maintained.
 #
 # Key concepts tested:
-# - When librdkafka triggers error callback with ERR__FATAL (-150), we call rd_kafka_fatal_error()
+# - When librdkafka triggers error callback with RD_KAFKA_RESP_ERR__FATAL, we call rd_kafka_fatal_error()
 # - rd_kafka_fatal_error() returns the actual underlying error code (e.g., 47 for invalid_producer_epoch)
 # - The error is properly remapped with the fatal flag set to true
 # - Common fatal errors: 47 (invalid_producer_epoch), 59 (unknown_producer_id),
@@ -71,7 +71,7 @@ def test_fatal_error_remapping(producer, error_code, error_symbol, description)
     return check_failed("#{description}: error callback not called with a fatal error within 0.2s")
   end
 
-  # The error should have the actual fatal error code, not -150
+  # The error should have the actual fatal error code, not RD_KAFKA_RESP_ERR__FATAL
   unless error_received.rdkafka_response == error_code
     return check_failed("#{description}: callback error code #{error_received.rdkafka_response}, expected #{error_code}")
   end
@@ -122,12 +122,16 @@ def test_rd_kafka_fatal_error_function
 
   unless result
     producer.close
-    return check_failed("fatal_error is nil after trigger_test_fatal_error(47)")
+    return check_failed(
+      "fatal_error is nil after trigger_test_fatal_error(#{Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH})"
+    )
   end
 
   unless result[:error_code] == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH
     producer.close
-    return check_failed("fatal_error code #{result[:error_code]}, expected 47")
+    return check_failed(
+      "fatal_error code #{result[:error_code]}, expected #{Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH}"
+    )
   end
 
   unless result[:error_string].include?("test_fatal_error")
