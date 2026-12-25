@@ -11,6 +11,7 @@
 # - 0: every interrupt behaved as documented
 # - 1: otherwise
 
+require "open3"
 require "rdkafka"
 require "rbconfig"
 require "socket"
@@ -207,8 +208,22 @@ assert_equal([Timeout::Error], raised, "timeout quiet: the error propagated from
 assert_equal(nil, close_error(consumer)&.code, "timeout quiet: close succeeded", hard: true)
 
 # 8. A normal process exit with a stranded consumer fails
-system({ "KILLED_POLL_EXIT_CHILD" => "1" }, RbConfig.ruby, "-I#{LIB_DIR}", __FILE__, err: File::NULL)
-assert(!$?.success?, "exit child: a normal exit after a stranded kill must fail (child #{$?})", hard: true)
+# The child can segfault on the stranded handle, and that must not dump a core
+Process.setrlimit(:CORE, 0)
+output, status = Open3.capture2e(
+  { "KILLED_POLL_EXIT_CHILD" => "1" }, RbConfig.ruby, "-I#{LIB_DIR}", __FILE__
+)
+tail = output[-2_000..] || output
+assert(
+  !status.success?,
+  "exit child: a normal exit after a stranded kill must fail (child #{status}, output: #{tail})",
+  hard: true
+)
+assert(
+  output.include?("(conflict)"),
+  "exit child: the at_exit close must raise conflict (output: #{tail})",
+  hard: true
+)
 
 puts "PASS: a kill that lands while a callback is served strands the gate; every other interrupt releases it"
 # The stranded consumers cannot be closed from this thread: a normal exit raises `conflict` from
