@@ -1156,8 +1156,9 @@ describe Rdkafka::Producer do
         before do
           real_metadata = Rdkafka::Bindings.method(:rd_kafka_metadata)
           raised = false
+          timed_out = Rdkafka::Bindings::RD_KAFKA_RESP_ERR__TIMED_OUT
 
-          Rdkafka::Bindings.stubs(:rd_kafka_metadata).returns(-185).then.returns(0).with do |*args|
+          Rdkafka::Bindings.stubs(:rd_kafka_metadata).returns(timed_out).then.returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR).with do |*args|
             if raised
               real_metadata.call(*args)
             else
@@ -1375,7 +1376,7 @@ describe Rdkafka::Producer do
             principal_name: "kafka-cluster"
           )
 
-          assert_equal(0, response)
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, response)
         end
       end
 
@@ -1390,7 +1391,7 @@ describe Rdkafka::Producer do
             }
           )
 
-          assert_equal(0, response)
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, response)
         end
       end
     end

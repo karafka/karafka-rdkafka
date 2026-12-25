@@ -129,6 +129,8 @@ describe Rdkafka::RdkafkaError do
   end
 
   describe "#fatal?" do
+    let(:error_code) { Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH }
+
     it "returns false for errors created directly without fatal flag" do
       error = described_class.new(10)
 
@@ -136,7 +138,7 @@ describe Rdkafka::RdkafkaError do
     end
 
     it "returns true when fatal flag is explicitly set" do
-      error = described_class.new(47, fatal: true)
+      error = described_class.new(error_code, fatal: true)
 
       assert_predicate(error, :fatal?)
     end
@@ -225,6 +227,7 @@ describe Rdkafka::RdkafkaError do
   describe ".build_fatal" do
     let(:config) { rdkafka_producer_config("enable.idempotence" => true) }
     let(:producer) { config.producer }
+    let(:error_code) { Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH }
 
     after do
       producer.close
@@ -235,16 +238,16 @@ describe Rdkafka::RdkafkaError do
       # test helper
 
       # Trigger a real fatal error using librdkafka's testing facility
-      result = producer.trigger_test_fatal_error(47, "Test fatal error for build_fatal")
+      result = producer.trigger_test_fatal_error(error_code, "Test fatal error for build_fatal")
 
-      assert_equal(0, result)
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, result)
 
       # Build error from fatal error state
       producer.instance_variable_get(:@native_kafka).with_inner do |inner|
         error = described_class.build_fatal(inner)
 
         assert_kind_of(described_class, error)
-        assert_equal(47, error.rdkafka_response)
+        assert_equal(error_code, error.rdkafka_response)
         assert_equal(:invalid_producer_epoch, error.code)
         assert_predicate(error, :fatal?)
         assert_equal("test_fatal_error: Test fatal error for build_fatal", error.broker_message)
@@ -273,6 +276,7 @@ describe Rdkafka::RdkafkaError do
   describe ".validate! with integrated fatal error handling" do
     let(:config) { rdkafka_producer_config("enable.idempotence" => true) }
     let(:producer) { config.producer }
+    let(:error_code) { Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH }
 
     after do
       # Only close if not already marked for cleanup (fatal error tests mark for cleanup)
@@ -280,7 +284,7 @@ describe Rdkafka::RdkafkaError do
     end
 
     it "discovers underlying fatal error when client_ptr provided" do
-      producer.trigger_test_fatal_error(47, "Test fatal error for validate!")
+      producer.trigger_test_fatal_error(error_code, "Test fatal error for validate!")
 
       error = assert_raises(described_class) do
         producer.instance_variable_get(:@native_kafka).with_inner do |inner|
@@ -288,7 +292,7 @@ describe Rdkafka::RdkafkaError do
         end
       end
 
-      assert_equal(47, error.rdkafka_response) # Remapped from -150
+      assert_equal(error_code, error.rdkafka_response) # Remapped from -150
       assert_equal(:invalid_producer_epoch, error.code)
       assert_predicate(error, :fatal?)
       assert_equal("test_fatal_error: Test fatal error for validate!", error.broker_message)
@@ -333,14 +337,14 @@ describe Rdkafka::RdkafkaError do
 
     it "returns false when no error (with client_ptr)" do
       result = producer.instance_variable_get(:@native_kafka).with_inner do |inner|
-        described_class.validate!(0, client_ptr: inner)
+        described_class.validate!(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, client_ptr: inner)
       end
 
       assert_same(false, result)
     end
 
     it "returns false when no error (without client_ptr)" do
-      result = described_class.validate!(0)
+      result = described_class.validate!(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR)
 
       assert_same(false, result)
     end
