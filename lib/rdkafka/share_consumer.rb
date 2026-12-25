@@ -25,17 +25,17 @@ module Rdkafka
   #   The gate is keyed by the native thread id and released when the call returns. On MRI an
   #   asynchronous interrupt (`Thread#kill`, `Thread#raise`, `Timeout`) is delivered only at a Ruby
   #   interrupt point, so during a call it lands while librdkafka serves one of the Ruby callbacks
-  #   scheduled inside it, or - when none is being served - only after the call has returned. A
-  #   `Thread#kill` that lands while a callback is being served - at its boundary or inside its
-  #   body, where `ensure` blocks still run - cannot be caught by any rescue: it unwinds the native
-  #   call before the gate is released, stranding it on the killed thread's id. A later call from
-  #   another thread, including {#close}, then raises `conflict` unless the OS happens to reuse
-  #   that id, and the teardown close at process exit raises `conflict` or crashes the process.
-  #   When no callback is being served, the kill is delivered only after the call has returned and
-  #   released the gate, so nothing is stranded. `Thread#raise` and `Timeout` never strand the
-  #   gate: delivered inside a served callback they are absorbed by FFI and the call completes as
-  #   if uninterrupted (the raised error itself can be lost); delivered after the call has returned
-  #   they propagate to the caller as usual. This class is deliberately not built
+  #   scheduled inside it, or - if the call serves no callback after the interrupt - only after
+  #   the call has returned. A `Thread#kill` that lands while a callback is being served - at its
+  #   boundary or inside its body, where `ensure` blocks still run - cannot be caught by any
+  #   rescue: it unwinds the native call before the gate is released, stranding it on the killed
+  #   thread's id. A later call from another thread, including {#close}, then raises `conflict`
+  #   unless the OS happens to reuse that id, and a normal process exit then fails. Nothing is
+  #   stranded when the call serves no callback after the interrupt: the kill is then delivered
+  #   only after the call has returned and released the gate. `Thread#raise` and `Timeout` never
+  #   strand the gate: delivered inside a served callback they are absorbed by FFI and the call
+  #   completes as if uninterrupted (the raised error itself can be lost); delivered after the
+  #   call has returned they propagate to the caller as usual. This class is deliberately not built
   #   on {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
   #   are all serviced from within {#poll}, or from {#events_poll} when the caller is not polling
   #   for records) and the native handle must never be used from a polling thread, so only the
@@ -700,9 +700,10 @@ module Rdkafka
     # the couple of bytecodes between the increment and the `ensure` being established. It is
     # deliberately left as a count that is too high rather than one that is too low - closing then
     # waits and reports it, whereas a count that is too low would let the handle be destroyed under
-    # a live native call. A count left behind by a thread that has since died is dropped, so a
-    # `Thread#kill` during `poll` still lets {#close} return. Rubies without a GVL keep the full
-    # protocol, where the deferral is what makes a killed thread's decrement run at all.
+    # a live native call. A count left behind by a thread that has since died is dropped, so it
+    # cannot make {#close} wait forever; {#close} can still raise `conflict` (see the class note).
+    # Rubies without a GVL keep the full protocol, where the deferral is what makes a killed
+    # thread's decrement run at all.
     #
     # Ownership is per thread, so every fiber of the owner thread shares the fast path. That is
     # safe because the counter, not the identity check, is what holds {#close} off, and each fiber

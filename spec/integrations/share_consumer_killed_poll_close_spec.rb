@@ -3,15 +3,16 @@
 # This integration test documents what each interrupt does to librdkafka's in-use gate when it
 # arrives during a `ShareConsumer#poll`.
 #
-# No broker is required: `poll` waits on the local queue. The dead bootstrap address queues error
-# callbacks inside the call, so a callback is being served when the interrupt arrives; the quiet
-# one (a listening socket that never answers) queues nothing, so none is.
+# No broker is required: `poll` waits on the local queue. The dead bootstrap address keeps
+# queueing error callbacks inside the call, so one is served after the interrupt arrives; the
+# quiet one (a listening socket that never answers) queues nothing, so none is served after it.
 #
 # Exit codes:
 # - 0: every interrupt behaved as documented
 # - 1: otherwise
 
 require "rdkafka"
+require "rbconfig"
 require "socket"
 require "timeout"
 require_relative "support/assert"
@@ -35,6 +36,7 @@ JOIN_TIMEOUT_MS = 15_000
 DEAD_SERVERS = "127.0.0.1:9999"
 QUIET_SERVER = TCPServer.new("127.0.0.1", 0)
 QUIET_SERVERS = "127.0.0.1:#{QUIET_SERVER.addr[1]}"
+LIB_DIR = File.expand_path("../../lib", __dir__)
 
 # Consumers left stranded by a kill: kept referenced so no finalizer touches them mid-run
 stranded = []
@@ -70,8 +72,8 @@ def serve_blocking_callback(landed)
     next unless armed
 
     armed = false
-    inside << true
     begin
+      inside << true
       sleep(CONTROL_CALLBACK_BODY_MS / 1000.0)
     rescue Exception => e
       landed << e.class
@@ -79,6 +81,17 @@ def serve_blocking_callback(landed)
     end
   end
   inside
+end
+
+# The child process of scenario 8: strand the gate and exit normally, so the at_exit client close
+# runs on the stranded handle
+if ENV["KILLED_POLL_EXIT_CHILD"]
+  consumer = build_consumer("exit-child")
+  poller = Thread.new { consumer.poll(POLL_TIMEOUT_MS) }
+  sleep(INTERRUPT_AFTER_MS / 1000.0)
+  poller.kill
+  poller.join
+  exit 0
 end
 
 # 1. `Thread#raise` while a callback is being served
@@ -135,9 +148,8 @@ Rdkafka::Config.error_callback = lambda do |_|
   next unless armed
 
   armed = false
-  log << :started
-  inside << true
   begin
+    inside << true
     sleep(KILLED_CALLBACK_BODY_MS / 1000.0)
     log << :finished
   ensure
@@ -194,7 +206,11 @@ assert_equal(poller, poller.join(JOIN_TIMEOUT_MS / 1000.0), "timeout quiet: the 
 assert_equal([Timeout::Error], raised, "timeout quiet: the error propagated from poll", hard: true)
 assert_equal(nil, close_error(consumer)&.code, "timeout quiet: close succeeded", hard: true)
 
+# 8. A normal process exit with a stranded consumer fails
+system({ "KILLED_POLL_EXIT_CHILD" => "1" }, RbConfig.ruby, "-I#{LIB_DIR}", __FILE__, err: File::NULL)
+assert(!$?.success?, "exit child: a normal exit after a stranded kill must fail (child #{$?})", hard: true)
+
 puts "PASS: a kill that lands while a callback is served strands the gate; every other interrupt releases it"
-# The stranded consumers cannot be closed from this thread: a normal exit would run their
-# finalizers and the at_exit client close, and those raise conflict or crash on a stranded gate
+# The stranded consumers cannot be closed from this thread: a normal exit raises `conflict` from
+# the at_exit close and can crash
 exit!(0)
