@@ -4,7 +4,6 @@
 - [Enhancement] Remove most of the per-call cost `0.32.1` added to calls from a thread other than the client's owner (e.g. offsets stored from a worker thread), for both `NativeKafka` and `ShareConsumer`.
 - [Enhancement] Bump the bundled MIT Kerberos (krb5) to `1.22.5` for security fixes. Ported from rdkafka-ruby (#1167).
 - [Maintenance] Drop the special wait `ShareConsumer#close` used when called from one of the consumer's own callbacks. Such a close still never returns, but now logs the waiting warning. Do not close a share consumer from its own callbacks.
-- [Fix] Stop a `Thread#kill` during `ShareConsumer#poll`, `#commit_sync`, `#commit_async` or `#close` from leaving the consumer unclosable: those calls now defer a pending kill until the native call has returned, so a later `#close` no longer keeps raising `conflict`.
 
 ## 0.32.4 (2026-12-15)
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.

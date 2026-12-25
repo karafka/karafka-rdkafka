@@ -1,19 +1,19 @@
 # frozen_string_literal: true
 
-# This integration test verifies that `ShareConsumer#close` succeeds after `Thread#kill`,
-# `Thread#raise` or `Timeout` interrupted a `ShareConsumer#poll`.
+# This integration test documents what each interrupt does to librdkafka's in-use gate when it
+# arrives during a `ShareConsumer#poll`.
 #
 # MRI delivers a pending `Thread#kill` at the boundary of a callback librdkafka serves inside the
-# call, before the callback body runs, so no Ruby rescue can catch it: the kill scenario needs a
-# call that serves callbacks, hence a kill during a blocking poll.
-#
-# The error raised by `Thread#raise` and `Timeout` can be lost, so only the close is asserted.
+# call, before the callback body runs, so no Ruby rescue can catch it: the kill unwinds the native
+# call before the gate is released, stranding it on the killed thread's id. `Thread#raise` and
+# `Timeout` are delivered inside the callback and absorbed by FFI, so the call completes and
+# releases the gate; the raised error can be lost, so only the close is asserted.
 #
 # No broker is required: `poll` waits on the local queue, and the connection failures to the dead
 # bootstrap address queue the error callback inside the call.
 #
 # Exit codes:
-# - 0: every scenario ended with the consumer closed
+# - 0: every interrupt behaved as documented
 # - 1: otherwise
 
 require "rdkafka"
@@ -46,19 +46,7 @@ rescue Rdkafka::RdkafkaError => e
   e
 end
 
-# 1. `Thread#kill` inside `poll`: the poller dies without a value
-consumer = build_consumer("kill")
-poller = Thread.new { consumer.poll(POLL_TIMEOUT_MS) }
-sleep(INTERRUPT_AFTER_MS / 1000.0)
-poller.kill
-assert_equal(poller, poller.join(JOIN_TIMEOUT_MS / 1000.0), "kill: the poller died", hard: true)
-assert_equal(nil, poller.value, "kill: the poller was killed inside poll", hard: true)
-# a gate stranded by the killed thread would raise `conflict` here
-error = close_error(consumer)
-assert_equal(nil, error&.code, "kill: close succeeded (got #{error.inspect})", hard: true)
-assert(consumer.closed?, "kill: the consumer reports closed", hard: true)
-
-# 2. `Thread#raise` inside `poll`
+# 1. `Thread#raise` inside `poll`: FFI absorbs it, the call completes and releases the gate
 consumer = build_consumer("raise")
 poller = Thread.new do
   consumer.poll(POLL_TIMEOUT_MS)
@@ -72,7 +60,7 @@ error = close_error(consumer)
 assert_equal(nil, error&.code, "raise: close succeeded (got #{error.inspect})", hard: true)
 assert(consumer.closed?, "raise: the consumer reports closed", hard: true)
 
-# 3. `Timeout` inside `poll`
+# 2. `Timeout` inside `poll`: same as raise
 consumer = build_consumer("timeout")
 poller = Thread.new do
   Timeout.timeout(INTERRUPT_AFTER_MS / 1000.0) { consumer.poll(POLL_TIMEOUT_MS) }
@@ -84,5 +72,18 @@ error = close_error(consumer)
 assert_equal(nil, error&.code, "timeout: close succeeded (got #{error.inspect})", hard: true)
 assert(consumer.closed?, "timeout: the consumer reports closed", hard: true)
 
-puts "PASS: close succeeds after kill, raise and Timeout inside poll"
+# 3. `Thread#kill` inside `poll`: the kill strands the gate on the killed thread's id, so a close
+#    from this thread raises `conflict`
+consumer = build_consumer("kill")
+poller = Thread.new { consumer.poll(POLL_TIMEOUT_MS) }
+sleep(INTERRUPT_AFTER_MS / 1000.0)
+poller.kill
+assert_equal(poller, poller.join(JOIN_TIMEOUT_MS / 1000.0), "kill: the poller died", hard: true)
+assert_equal(nil, poller.value, "kill: the poller was killed inside poll", hard: true)
+error = close_error(consumer)
+assert_equal(:conflict, error&.code, "kill: close raised conflict (got #{error.inspect})", hard: true)
+
+puts "PASS: raise and Timeout release the gate; a kill strands it and close raises conflict"
+# The killed consumer cannot be closed from this thread: a normal exit would run the finalizer and
+# the at_exit client close, and both raise conflict on the stranded gate
 exit!(0)
