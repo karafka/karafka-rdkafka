@@ -498,16 +498,19 @@ module Rdkafka
 
       tpl = Rdkafka::Bindings.rd_kafka_topic_partition_list_new(parsed.size)
 
-      parsed.each do |topic, partition, native_offset|
-        Rdkafka::Bindings.rd_kafka_topic_partition_list_add(tpl, topic, partition)
-        Rdkafka::Bindings.rd_kafka_topic_partition_list_set_offset(tpl, topic, partition, native_offset)
-      end
+      begin
+        parsed.each do |topic, partition, native_offset|
+          Rdkafka::Bindings.rd_kafka_topic_partition_list_add(tpl, topic, partition)
+          Rdkafka::Bindings.rd_kafka_topic_partition_list_set_offset(tpl, topic, partition, native_offset)
+        end
 
-      # rd_kafka_DeleteRecords_new copies the tpl it is given, so it does not need to (and must
-      # not) outlive this call - it is destroyed below, independently of the wrapping
-      # DeleteRecords_t object.
-      delete_records_ptr = Rdkafka::Bindings.rd_kafka_DeleteRecords_new(tpl)
-      Rdkafka::Bindings.rd_kafka_topic_partition_list_destroy(tpl)
+        # rd_kafka_DeleteRecords_new copies the tpl it is given, so it does not need to (and must
+        # not) outlive this call - it is destroyed below, independently of the wrapping
+        # DeleteRecords_t object.
+        delete_records_ptr = Rdkafka::Bindings.rd_kafka_DeleteRecords_new(tpl)
+      ensure
+        Rdkafka::Bindings.rd_kafka_topic_partition_list_destroy(tpl)
+      end
 
       pointer_array = [delete_records_ptr]
       records_array_ptr = FFI::MemoryPointer.new(:pointer)

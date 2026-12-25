@@ -7,6 +7,7 @@
 - [Change] Requiring the gem no longer loads the `objspace` standard library. Code that uses its methods (such as `ObjectSpace.memsize_of`) must now require it itself.
 - [Maintenance] `ShareConsumer#close` called from one of the consumer's own callbacks can hang forever. It may now log that it is waiting for the consumer's in-flight calls. Do not close a share consumer from its own callbacks.
 - [Patch] Keep clients connected when the cluster answers a metadata request with no brokers, instead of dropping all their known brokers, sometimes until a restart. `#metadata`, `Admin#describe_topics` and `Admin#describe_cluster` then raise `Rdkafka::RdkafkaError` with code `:partial`.
+- [Fix] Stop `Admin#delete_records` and `#list_offsets` (admin and consumer) from leaking native memory when they raise on an invalid topic name, partition or offset. Ported from rdkafka-ruby (#1170).
 
 ## 0.32.4 (2026-12-15)
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
