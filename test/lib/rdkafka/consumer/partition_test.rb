@@ -2,7 +2,7 @@
 
 describe Rdkafka::Consumer::Partition do
   let(:offset) { 100 }
-  let(:err) { 0 }
+  let(:err) { Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR }
 
   let(:partition) do
     described_class.new(1, offset, err)
@@ -17,7 +17,7 @@ describe Rdkafka::Consumer::Partition do
   end
 
   it "has an err code" do
-    assert_equal(0, partition.err)
+    assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, partition.err)
   end
 
   describe "#to_s" do

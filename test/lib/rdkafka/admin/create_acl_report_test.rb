@@ -9,7 +9,7 @@ describe Rdkafka::Admin::CreateAclReport do
   end
 
   it "gets RD_KAFKA_RESP_ERR_NO_ERROR" do
-    assert_equal(0, report.rdkafka_response)
+    assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, report.rdkafka_response)
   end
 
   it "gets empty string" do

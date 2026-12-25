@@ -59,6 +59,8 @@ Lint/RescueException:
     - lib/rdkafka/consumer/topic_partition_list.rb
     - lib/rdkafka/helpers/list_offsets.rb
     - lib/rdkafka/share_consumer.rb
+    # `Timeout` reaches the callback as `Timeout::ExitException`, which is not a `StandardError`
+    - spec/integrations/share_consumer_killed_poll_close_spec.rb
 
 # Security
 Security/Open:
