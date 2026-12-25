@@ -103,7 +103,8 @@ describe Rdkafka::Bindings do
       rd_kafka_msg_partitioner_random rd_kafka_name rd_kafka_new rd_kafka_oauthbearer_set_token
       rd_kafka_oauthbearer_set_token_failure rd_kafka_offsets_for_times rd_kafka_offsets_store
       rd_kafka_outq_len rd_kafka_pause_partitions rd_kafka_poll rd_kafka_poll_nb
-      rd_kafka_poll_set_consumer rd_kafka_position rd_kafka_producev rd_kafka_purge
+      rd_kafka_poll_set_consumer rd_kafka_position rd_kafka_producev
+      rd_kafka_produceva rd_kafka_purge
       rd_kafka_query_watermark_offsets rd_kafka_queue_destroy rd_kafka_queue_get_background
       rd_kafka_queue_get_consumer rd_kafka_queue_get_main rd_kafka_queue_io_event_enable
       rd_kafka_rebalance_protocol rd_kafka_resume_partitions rd_kafka_seek
@@ -130,6 +131,7 @@ describe Rdkafka::Bindings do
     %i[
       ConfigResource EMPTY_HASH ErrorCallback FATAL_ERROR_BUFFER_SIZE LogCallback Message
       NativeError NativeErrorDesc NativeShareConsumer OAuthbearerTokenRefreshCallback PARTITIONERS
+      ProduceArgument ProduceArgumentBytes ProduceArgumentHeader ProduceArgumentValue
       RD_KAFKA_ACL_OPERATION_ALL RD_KAFKA_ACL_OPERATION_ALTER RD_KAFKA_ACL_OPERATION_ALTER_CONFIGS
       RD_KAFKA_ACL_OPERATION_ANY RD_KAFKA_ACL_OPERATION_CLUSTER_ACTION RD_KAFKA_ACL_OPERATION_CREATE
       RD_KAFKA_ACL_OPERATION_DELETE RD_KAFKA_ACL_OPERATION_DESCRIBE
@@ -187,6 +189,10 @@ describe Rdkafka::Bindings do
   let(:expected_layouts) do
     {
       Message: { size: 72, offsets: [[:err, 0], [:rkt, 8], [:partition, 16], [:payload, 24], [:len, 32], [:key, 40], [:key_len, 48], [:offset, 56], [:_private, 64]] },
+      ProduceArgument: { size: 72, offsets: [[:vtype, 0], [:value, 8]] },
+      ProduceArgumentBytes: { size: 16, offsets: [[:pointer, 0], [:size, 8]] },
+      ProduceArgumentHeader: { size: 24, offsets: [[:name, 0], [:value, 8], [:size, 16]] },
+      ProduceArgumentValue: { size: 64, offsets: [[:int32, 0], [:int64, 0], [:pointer, 0], [:bytes, 0], [:header, 0], [:_pad, 0]] },
       TopicPartition: { size: 64, offsets: [[:topic, 0], [:partition, 8], [:offset, 16], [:metadata, 24], [:metadata_size, 32], [:opaque, 40], [:err, 48], [:_private, 56]] },
       TopicPartitionList: { size: 16, offsets: [[:cnt, 0], [:size, 4], [:elems, 8]] },
       ConfigResource: { size: 16, offsets: [[:type, 0], [:name, 8]] },

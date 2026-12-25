@@ -757,14 +757,272 @@ describe Rdkafka::Producer do
     assert(producer.name.start_with?("rdkafka#producer-"))
   end
 
-  it "raises an error when producing fails" do
-    Rdkafka::Bindings.expects(:rd_kafka_producev).returns(20)
+  # Messages up to 64 KB of payload, key and headers go through one native call, larger ones through another
+  { "small" => 10, "large" => 100_000 }.each do |name, size|
+    describe "#produce of a #{name} message when producing fails" do
+      let(:settings) { {} }
+      let(:producer) do
+        rdkafka_producer_config({
+          "bootstrap.servers": "127.0.0.1:9095",
+          "message.timeout.ms": 1_000
+        }.merge(settings)).producer
+      end
+
+      def produce(size)
+        producer.produce(topic: "produce_failure_topic", payload: "x" * size)
+      end
+
+      context "when the message is too large" do
+        let(:settings) { { "message.max.bytes": 1_000 } }
+
+        it "raises the error" do
+          error = assert_raises(Rdkafka::RdkafkaError) do
+            producer.produce(
+              topic: "produce_failure_topic",
+              payload: "x" * size,
+              headers: { "header" => "x" * 2_000 }
+            )
+          end
+
+          assert_equal(Rdkafka::RdkafkaError.new(10), error)
+          assert_same(false, error.fatal?)
+        end
+      end
+
+      context "when the queue is full" do
+        let(:settings) { { "queue.buffering.max.messages": 1 } }
+
+        it "raises the error" do
+          handle = produce(size)
+          error = assert_raises(Rdkafka::RdkafkaError) { produce(size) }
+
+          assert_equal(Rdkafka::RdkafkaError.new(-184), error)
+
+          handle.wait(raise_response_error: false)
+        end
+      end
+
+      context "when no transaction was started" do
+        let(:settings) { { "transactional.id": SecureRandom.uuid, "transaction.timeout.ms": 1_000 } }
+
+        it "raises the error" do
+          error = assert_raises(Rdkafka::RdkafkaError) { produce(size) }
+
+          assert_equal(Rdkafka::RdkafkaError.new(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE), error)
+        end
+      end
+
+      context "when the producer had a fatal error" do
+        let(:settings) { { "enable.idempotence": true } }
+
+        it "raises the cause as a fatal error" do
+          producer.trigger_test_fatal_error(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH, "fenced")
+          error = assert_raises(Rdkafka::RdkafkaError) { produce(size) }
+
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH, error.rdkafka_response)
+          assert_equal("test_fatal_error: fenced", error.broker_message)
+          assert_same(true, error.fatal?)
+        end
+      end
+    end
+
+    describe "#produce of a #{name} message with a header name with a null character" do
+      it "raises instead of cutting the name short" do
+        assert_raises(ArgumentError) do
+          producer.produce(topic: topic, payload: "x" * size, headers: { "a\0b" => "value" })
+        end
+      end
+    end
+
+    describe "#produce of a #{name} message from the #to_s of a header" do
+      it "delivers both messages unchanged" do
+        inner_handle = nil
+        inner_producer = producer
+        inner_topic = topic
+        header = Object.new
+        header.define_singleton_method(:to_s) do
+          inner_handle = inner_producer.produce(
+            topic: inner_topic, payload: "inner" * size, key: "inner key", headers: { "inner" => "1" }
+          )
+          "outer header"
+        end
+
+        outer = producer.produce(
+          topic: topic, payload: "outer" * size, key: "outer key", headers: { "first" => "0", "outer" => header }
+        ).wait
+
+        messages = [inner_handle.wait, outer].map do |report|
+          wait_for_message(topic: topic, delivery_report: report)
+        end
+
+        assert_equal(["inner" * size, "outer" * size], messages.map(&:payload))
+        assert_equal(["inner key", "outer key"], messages.map(&:key))
+        assert_equal(
+          [{ "inner" => "1" }, { "first" => "0", "outer" => "outer header" }],
+          messages.map(&:headers)
+        )
+      end
+    end
+  end
+
+  it "destroys the native error of a failed produce" do
+    limited = rdkafka_producer_config(
+      "bootstrap.servers": "127.0.0.1:9095",
+      "message.timeout.ms": 1_000,
+      "queue.buffering.max.messages": 1
+    ).producer
+    handle = limited.produce(topic: "produce_failure_topic", payload: "first")
+    real_destroy = Rdkafka::Bindings.method(:rd_kafka_error_destroy)
+    destroyed = nil
+
+    Rdkafka::Bindings.expects(:rd_kafka_error_destroy).once.with { |error| destroyed = error }
 
     assert_raises(Rdkafka::RdkafkaError) do
+      limited.produce(topic: "produce_failure_topic", payload: "second")
+    end
+
+    refute_predicate(destroyed, :null?)
+  ensure
+    real_destroy.call(destroyed) if destroyed
+    handle&.wait(raise_response_error: false)
+    limited&.close
+  end
+
+  describe "#produce choice of the native call" do
+    let(:producer) do
+      rdkafka_producer_config("bootstrap.servers": "127.0.0.1:9095", "message.timeout.ms": 1_000).producer
+    end
+
+    def produce(**message)
+      producer.produce(topic: "native_call_topic", **message).wait(raise_response_error: false)
+    end
+
+    it "uses the non-variadic one for up to 64 KB of payload, key and headers" do
+      Rdkafka::Bindings.expects(:rd_kafka_producev).never
+
+      produce(payload: "x" * 65_000, key: "x" * 500, headers: { "name" => "x" * 30, "a" => %w[b] })
+    end
+
+    it "uses the variadic one for more" do
+      Rdkafka::Bindings.expects(:rd_kafka_produceva).never
+
+      produce(payload: "x" * 65_000, key: "x" * 537)
+    end
+
+    {
+      "value" => { "name" => "x" * 65_533 },
+      "name" => { "x" * 65_533 => "name" },
+      "array of values" => { "name" => ["x" * 32_766, "x" * 32_767] }
+    }.each do |part, headers|
+      it "uses the variadic one for a header with a large #{part}" do
+        Rdkafka::Bindings.expects(:rd_kafka_produceva).never
+
+        produce(headers: headers)
+      end
+    end
+
+    it "reserves room for every header, with each value of an array as one" do
+      described_class::MessageBuffer.any_instance.expects(:reserve).with(5)
+
+      produce(headers: { "a" => "1", "b" => %w[2 3 4], "c" => 5, "d" => [] })
+    end
+
+    it "converts a header that is not a String once" do
+      conversions = 0
+      header = Object.new
+      header.define_singleton_method(:to_s) { (conversions += 1).to_s }
+
+      produce(headers: { header => header, "array" => [header] })
+
+      assert_equal(3, conversions)
+    end
+
+    it "accepts headers as an Array of pairs" do
+      report = produce(headers: [["name", "value"]])
+
+      assert_equal(:msg_timed_out, report.error.code)
+    end
+
+    it "uses the variadic one for a partition that is not an Integer" do
+      Rdkafka::Bindings.expects(:rd_kafka_produceva).never
+
+      produce(partition: 0.0)
+    end
+
+    it "reuses the message buffer after a message and after a header raised" do
+      exploding = Object.new
+      exploding.define_singleton_method(:to_s) { raise("boom") }
+
+      produce(payload: "first")
+      described_class::MessageBuffer.expects(:new).never
+
+      assert_raises(RuntimeError) { produce(headers: { "exploding" => exploding }) }
+      produce(payload: "second")
+    end
+  end
+
+  it "delivers a header with a long name and an array of values unchanged" do
+    headers = { "long name" * 1_000 => Array.new(20) { |i| "value#{i}" }, "other" => %w[a b] }
+    report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
+
+    assert_equal(headers, wait_for_message(topic: topic, delivery_report: report).headers)
+  end
+
+  it "keeps the message buffer after a header with a long name and an array of values" do
+    message = { topic: topic, payload: "payload", headers: { "x" * 10_000 => ["value"] * 60 } }
+    first = producer.produce(**message)
+    described_class::MessageBuffer.expects(:new).never
+
+    [first, producer.produce(**message)].each { |handle| assert_nil(handle.wait.error) }
+  end
+
+  it "produces the next message unchanged after a header raised" do
+    exploding = Object.new
+    exploding.define_singleton_method(:to_s) { raise("boom") }
+
+    assert_raises(RuntimeError) do
       producer.produce(
-        topic: topic,
-        key: "key error"
+        topic: topic, payload: "failed", key: "failed", headers: { "failed" => "1", "exploding" => exploding }
       )
+    end
+
+    report = producer.produce(topic: topic, payload: "payload", headers: { "header" => "1" }).wait
+    message = wait_for_message(topic: topic, delivery_report: report, consumer: consumer)
+
+    assert_equal("payload", message.payload)
+    assert_nil(message.key)
+    assert_equal({ "header" => "1" }, message.headers)
+  end
+
+  context "when the payload or the key is not a String but has #to_ptr" do
+    let(:bytes_class) do
+      Class.new do
+        attr_reader :to_ptr
+
+        def initialize(string)
+          @to_ptr = FFI::MemoryPointer.from_string(string)
+        end
+
+        def bytesize
+          @to_ptr.size - 1
+        end
+      end
+    end
+
+    it "produces the bytes of the payload" do
+      report = producer.produce(topic: topic, payload: bytes_class.new("payload"), key: "key").wait
+      message = wait_for_message(topic: topic, delivery_report: report, consumer: consumer)
+
+      assert_equal("payload", message.payload)
+      assert_equal("key", message.key)
+    end
+
+    it "produces the bytes of the key" do
+      report = producer.produce(topic: topic, payload: "payload", key: bytes_class.new("key")).wait
+      message = wait_for_message(topic: topic, delivery_report: report, consumer: consumer)
+
+      assert_equal("payload", message.payload)
+      assert_equal("key", message.key)
     end
   end
 

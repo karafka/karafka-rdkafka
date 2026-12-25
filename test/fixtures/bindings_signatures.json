@@ -247,6 +247,7 @@
   "rd_kafka_poll_set_consumer": "(POINTER) -> VOID",
   "rd_kafka_position": "(POINTER, POINTER) -> INT32",
   "rd_kafka_producev": "variadic(POINTER, VARARGS) -> INT32",
+  "rd_kafka_produceva": "(POINTER, POINTER, ULONG) -> POINTER",
   "rd_kafka_purge": "(POINTER, INT32) -> INT32",
   "rd_kafka_query_watermark_offsets": "(POINTER, STRING, INT32, POINTER, POINTER, INT32) -> INT32",
   "rd_kafka_queue_destroy": "(POINTER) -> VOID",
