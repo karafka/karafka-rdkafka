@@ -6,9 +6,9 @@
 #
 # Key concepts tested:
 # - When librdkafka triggers error callback with RD_KAFKA_RESP_ERR__FATAL, we call rd_kafka_fatal_error()
-# - rd_kafka_fatal_error() returns the actual underlying error code (e.g., 47 for invalid_producer_epoch)
+# - rd_kafka_fatal_error() returns the actual underlying error code (e.g., RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH)
 # - The error is properly remapped with the fatal flag set to true
-# - Common fatal errors: 47 (invalid_producer_epoch), 59 (unknown_producer_id),
+# - Common fatal errors: RD_KAFKA_RESP_ERR_INVALID_PRODUCER_EPOCH, 59 (unknown_producer_id),
 #   45 (out_of_order_sequence_number), 90 (producer_fenced)
 #
 # Exit codes:
