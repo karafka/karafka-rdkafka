@@ -6,11 +6,11 @@ module Rdkafka
     # Native memory with the arguments of one `rd_kafka_produceva` call: the `rd_kafka_vu_t` array
     # and an arena with the payload, key and header bytes the array points to.
     #
-    # librdkafka copies everything before `rd_kafka_produceva` returns, so each fiber keeps one
-    # buffer and reuses it for its next message.
+    # librdkafka copies everything before `rd_kafka_produceva` returns, so each thread keeps one
+    # idle buffer and reuses it for its next message.
     class MessageBuffer
-      # Key under which the idle buffer is stored on the current fiber
-      FIBER_KEY = :rdkafka_producer_message_buffer
+      # Key under which the idle buffer is stored on the current thread
+      THREAD_KEY = :rdkafka_producer_message_buffer
 
       # Payload, key and header bytes up to which copying them here is cheaper than a variadic call
       MAX_CONTENT_SIZE = 64 * 1024
@@ -42,31 +42,34 @@ module Rdkafka
       # Null character, not allowed in a header name
       NULL_CHARACTER = "\0"
 
-      private_constant :FIBER_KEY, :BASE_ENTRIES, :ENTRIES_CAPACITY, :ARENA_CAPACITY,
+      private_constant :THREAD_KEY, :BASE_ENTRIES, :ENTRIES_CAPACITY, :ARENA_CAPACITY,
         :MAX_KEPT_ENTRIES_CAPACITY, :MAX_KEPT_ARENA_CAPACITY, :ENTRY_SIZE, :VALUE_OFFSET, :BYTES_SIZE_OFFSET,
         :HEADER_VALUE_OFFSET, :HEADER_SIZE_OFFSET, :NULL_CHARACTER
 
       class << self
-        # Takes the buffer of the current fiber, or a new one when it is in use. A `#to_s` of a
-        # header can produce another message while this one is being built.
+        # Takes the idle buffer of the current thread, or a new one when it is in use. A buffer is
+        # in use when a `#to_s` of a header produces another message or switches to another fiber
+        # of the thread while this one is being built. The slot is a thread variable, because
+        # `Thread#[]` is fiber-local.
         #
         # @return [MessageBuffer] empty buffer that belongs to the caller until {.release}
         def acquire
-          buffer = Thread.current[FIBER_KEY]
+          thread = Thread.current
+          buffer = thread.thread_variable_get(THREAD_KEY)
 
           return new unless buffer
 
-          Thread.current[FIBER_KEY] = nil
+          thread.thread_variable_set(THREAD_KEY, nil)
           buffer
         end
 
-        # Empties the buffer and keeps it for the next message of the current fiber, unless it grew
+        # Empties the buffer and keeps it as the idle buffer of the current thread, unless it grew
         # too large
         #
         # @param buffer [MessageBuffer]
         def release(buffer)
           buffer.reset
-          Thread.current[FIBER_KEY] = buffer if buffer.reusable?
+          Thread.current.thread_variable_set(THREAD_KEY, buffer) if buffer.reusable?
         end
       end
 

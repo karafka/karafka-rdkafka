@@ -3,8 +3,8 @@
 # This integration test verifies that messages produced at the same time arrive with their own
 # payload, key and headers.
 #
-# `Producer#produce` builds each message in native memory that a fiber reuses for its next message,
-# so two messages in the making must never share it.
+# `Producer#produce` builds each message in native memory that a thread reuses for its next
+# message, so two messages in the making must never share it.
 #
 # Scenarios:
 # 1. Threads that produce through one producer
