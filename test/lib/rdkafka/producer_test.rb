@@ -871,6 +871,9 @@ describe Rdkafka::Producer do
         topic
         header = Object.new
         header.define_singleton_method(:to_s) { Fiber.yield }
+        # Put an idle buffer in the thread slot: with an empty one each fiber would get a fresh
+        # buffer and the test could not notice the two fibers sharing one
+        producer.produce(topic: topic, payload: "warmup", key: "warmup").wait
         builder = Fiber.new do
           producer.produce(
             topic: topic, payload: "builder" * size, key: "builder key",
