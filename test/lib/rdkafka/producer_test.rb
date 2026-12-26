@@ -863,6 +863,42 @@ describe Rdkafka::Producer do
         )
       end
     end
+
+    describe "#produce of a #{name} message while another fiber of the thread builds one" do
+      it "delivers both messages unchanged" do
+        # Build the lazy clients here, so `let` never runs while a fiber is switched out
+        producer
+        topic
+        header = Object.new
+        header.define_singleton_method(:to_s) { Fiber.yield }
+        # Put an idle buffer in the thread slot: with an empty one each fiber would get a fresh
+        # buffer and the test could not notice the two fibers sharing one
+        producer.produce(topic: topic, payload: "warmup", key: "warmup").wait
+        builder = Fiber.new do
+          producer.produce(
+            topic: topic, payload: "builder" * size, key: "builder key",
+            headers: { "first" => "0", "switch" => header }
+          )
+        end
+
+        builder.resume
+        other = producer.produce(
+          topic: topic, payload: "other" * size, key: "other key", headers: { "other" => "1" }
+        )
+        built = builder.resume("switched")
+
+        messages = [built, other].map do |handle|
+          wait_for_message(topic: topic, delivery_report: handle.wait)
+        end
+
+        assert_equal(["builder" * size, "other" * size], messages.map(&:payload))
+        assert_equal(["builder key", "other key"], messages.map(&:key))
+        assert_equal(
+          [{ "first" => "0", "switch" => "switched" }, { "other" => "1" }],
+          messages.map(&:headers)
+        )
+      end
+    end
   end
 
   it "destroys the native error of a failed produce" do

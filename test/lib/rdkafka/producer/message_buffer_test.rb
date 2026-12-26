@@ -5,9 +5,9 @@ describe Rdkafka::Producer::MessageBuffer do
   let(:header_type) { Rdkafka::Bindings::RD_KAFKA_VTYPE_HEADER }
   let(:value_type) { Rdkafka::Bindings::RD_KAFKA_VTYPE_VALUE }
 
-  # Buffers are per fiber, so each test starts without one
-  def in_new_fiber(&block)
-    Fiber.new(&block).resume
+  # Buffers are per thread, so each test starts without one
+  def in_new_thread(&block)
+    Thread.new(&block).value
   end
 
   def entry(index)
@@ -173,7 +173,7 @@ describe Rdkafka::Producer::MessageBuffer do
 
   describe ".acquire and .release" do
     it "reuses a released buffer, empty" do
-      in_new_fiber do
+      in_new_thread do
         first = described_class.acquire
         first.add_bytes(value_type, "bytes")
         described_class.release(first)
@@ -193,8 +193,8 @@ describe Rdkafka::Producer::MessageBuffer do
       assert_equal(1, addresses.uniq.size)
     end
 
-    it "gives another buffer while one is in use" do
-      in_new_fiber do
+    it "gives another buffer while one is active" do
+      in_new_thread do
         described_class.release(described_class.new)
         outer = described_class.acquire
         inner = described_class.acquire
@@ -203,15 +203,87 @@ describe Rdkafka::Producer::MessageBuffer do
       end
     end
 
-    it "does not share a buffer between fibers of a thread" do
-      released = described_class.new
-      in_new_fiber { described_class.release(released) }
+    it "reuses an idle buffer in another fiber of the thread" do
+      in_new_thread do
+        buffer = described_class.acquire
+        described_class.release(buffer)
 
-      refute_same(released, in_new_fiber { described_class.acquire })
+        assert_same(buffer, Fiber.new { described_class.acquire }.resume)
+      end
+    end
+
+    it "gives another buffer to a fiber while one of the thread is active" do
+      in_new_thread do
+        described_class.release(described_class.new)
+        active = nil
+        builder = Fiber.new do
+          active = described_class.acquire
+          Fiber.yield
+        end
+        builder.resume
+        other = described_class.acquire
+
+        refute_same(active, other)
+      end
+    end
+
+    it "keeps one buffer after fibers that overlapped" do
+      in_new_thread do
+        first = nil
+        builder = Fiber.new do
+          first = described_class.acquire
+          Fiber.yield
+          described_class.release(first)
+        end
+        builder.resume
+        second = described_class.acquire
+        described_class.release(second)
+        builder.resume
+        third = described_class.acquire
+        fourth = described_class.acquire
+
+        assert_same(second, third)
+        refute_same(second, fourth)
+        refute_same(first, fourth)
+      end
+    end
+
+    it "replaces a buffer a dropped fiber left active" do
+      in_new_thread do
+        first = described_class.acquire
+        described_class.release(first)
+        Fiber.new { described_class.acquire }.resume
+        replacement = described_class.acquire
+        described_class.release(replacement)
+
+        assert_same(replacement, described_class.acquire)
+      end
+    end
+
+    it "does not share a buffer between threads" do
+      released = in_new_thread do
+        buffer = described_class.acquire
+        described_class.release(buffer)
+        buffer
+      end
+
+      refute_same(released, in_new_thread { described_class.acquire })
+    end
+
+    it "keeps the idle buffer when a too large one is released" do
+      in_new_thread do
+        kept = described_class.acquire
+        described_class.release(kept)
+        dropped = described_class.new
+        dropped.add_bytes(value_type, "x" * 200_000)
+        described_class.release(dropped)
+
+        assert_same(kept, described_class.acquire)
+      end
     end
 
     it "keeps a buffer that held the largest content it is meant for" do
-      in_new_fiber do
+      in_new_thread do
         kept = described_class.acquire
         kept.add_bytes(value_type, "x" * described_class::MAX_CONTENT_SIZE)
         described_class.release(kept)
@@ -221,7 +293,7 @@ describe Rdkafka::Producer::MessageBuffer do
     end
 
     it "drops a buffer whose arena grew too large" do
-      in_new_fiber do
+      in_new_thread do
         dropped = described_class.acquire
         dropped.add_bytes(value_type, "x" * 200_000)
         described_class.release(dropped)
@@ -230,8 +302,21 @@ describe Rdkafka::Producer::MessageBuffer do
       end
     end
 
+    it "clears the slot when the kept buffer grows too large" do
+      in_new_thread do
+        buffer = described_class.acquire
+        described_class.release(buffer)
+
+        assert_same(buffer, described_class.acquire)
+        buffer.add_bytes(value_type, "x" * 200_000)
+        described_class.release(buffer)
+
+        refute_same(buffer, described_class.acquire)
+      end
+    end
+
     it "keeps a buffer with 512 entries" do
-      in_new_fiber do
+      in_new_thread do
         kept = described_class.acquire
         512.times { kept.add_header("name", "value") }
         described_class.release(kept)
@@ -241,7 +326,7 @@ describe Rdkafka::Producer::MessageBuffer do
     end
 
     it "drops a buffer with too many entries" do
-      in_new_fiber do
+      in_new_thread do
         dropped = described_class.acquire
         513.times { dropped.add_header("name", "value") }
         described_class.release(dropped)
