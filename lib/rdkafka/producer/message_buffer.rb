@@ -9,7 +9,7 @@ module Rdkafka
     # librdkafka copies everything before `rd_kafka_produceva` returns, so each thread keeps one
     # idle buffer and reuses it for its next message.
     class MessageBuffer
-      # Key under which the idle buffer is stored on the current thread
+      # Key under which the current thread keeps its buffer, idle or in use
       THREAD_KEY = :rdkafka_producer_message_buffer
 
       # Payload, key and header bytes up to which copying them here is cheaper than a variadic call
