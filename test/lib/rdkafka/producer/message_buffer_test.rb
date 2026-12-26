@@ -193,7 +193,7 @@ describe Rdkafka::Producer::MessageBuffer do
       assert_equal(1, addresses.uniq.size)
     end
 
-    it "gives another buffer while one is in use" do
+    it "gives another buffer while one is active" do
       in_new_thread do
         described_class.release(described_class.new)
         outer = described_class.acquire
@@ -212,18 +212,18 @@ describe Rdkafka::Producer::MessageBuffer do
       end
     end
 
-    it "gives another buffer to a fiber while one of the thread is in use" do
+    it "gives another buffer to a fiber while one of the thread is active" do
       in_new_thread do
         described_class.release(described_class.new)
-        in_use = nil
+        active = nil
         builder = Fiber.new do
-          in_use = described_class.acquire
+          active = described_class.acquire
           Fiber.yield
         end
         builder.resume
         other = described_class.acquire
 
-        refute_same(in_use, other)
+        refute_same(active, other)
       end
     end
 
@@ -248,7 +248,7 @@ describe Rdkafka::Producer::MessageBuffer do
       end
     end
 
-    it "replaces a buffer a dropped fiber left in use" do
+    it "replaces a buffer a dropped fiber left active" do
       in_new_thread do
         first = described_class.acquire
         described_class.release(first)
