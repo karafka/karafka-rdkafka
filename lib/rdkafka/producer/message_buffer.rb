@@ -54,22 +54,31 @@ module Rdkafka
         #
         # @return [MessageBuffer] empty buffer that belongs to the caller until {.release}
         def acquire
-          thread = Thread.current
-          buffer = thread.thread_variable_get(THREAD_KEY)
+          buffer = Thread.current.thread_variable_get(THREAD_KEY)
 
-          return new unless buffer
+          return new if buffer.nil? || buffer.in_use
 
-          thread.thread_variable_set(THREAD_KEY, nil)
+          buffer.in_use = true
           buffer
         end
 
-        # Empties the buffer and keeps it as the idle buffer of the current thread, unless it grew
-        # too large
+        # Empties the buffer and makes it the idle buffer of the current thread, unless it grew
+        # too large or the slot already holds another idle buffer. A slot holding a buffer that
+        # a dropped fiber left in use gets replaced, so the thread reliably gets an idle buffer
+        # back.
         #
         # @param buffer [MessageBuffer]
         def release(buffer)
           buffer.reset
-          Thread.current.thread_variable_set(THREAD_KEY, buffer) if buffer.reusable?
+          buffer.in_use = false
+
+          thread = Thread.current
+          slot = thread.thread_variable_get(THREAD_KEY)
+          if buffer.reusable?
+            thread.thread_variable_set(THREAD_KEY, buffer) if slot.nil? || slot.in_use
+          elsif slot.equal?(buffer)
+            thread.thread_variable_set(THREAD_KEY, nil)
+          end
         end
       end
 
@@ -79,8 +88,12 @@ module Rdkafka
       # @return [Integer] number of entries in use
       attr_reader :count
 
+      # @return [Boolean] is the buffer checked out of the thread's slot
+      attr_accessor :in_use
+
       # Allocates the initial entries and arena
       def initialize
+        @in_use = true
         @entries_capacity = ENTRIES_CAPACITY
         @entries = FFI::MemoryPointer.new(ENTRY_SIZE, @entries_capacity, false)
         @count = 0

@@ -242,9 +242,21 @@ describe Rdkafka::Producer::MessageBuffer do
         third = described_class.acquire
         fourth = described_class.acquire
 
-        assert_same(first, third)
-        refute_same(first, fourth)
+        assert_same(second, third)
         refute_same(second, fourth)
+        refute_same(first, fourth)
+      end
+    end
+
+    it "replaces a buffer a dropped fiber left in use" do
+      in_new_thread do
+        first = described_class.acquire
+        described_class.release(first)
+        Fiber.new { described_class.acquire }.resume
+        replacement = described_class.acquire
+        described_class.release(replacement)
+
+        assert_same(replacement, described_class.acquire)
       end
     end
 
@@ -287,6 +299,19 @@ describe Rdkafka::Producer::MessageBuffer do
         described_class.release(dropped)
 
         refute_same(dropped, described_class.acquire)
+      end
+    end
+
+    it "clears the slot when the kept buffer grows too large" do
+      in_new_thread do
+        buffer = described_class.acquire
+        described_class.release(buffer)
+
+        assert_same(buffer, described_class.acquire)
+        buffer.add_bytes(value_type, "x" * 200_000)
+        described_class.release(buffer)
+
+        refute_same(buffer, described_class.acquire)
       end
     end
 
