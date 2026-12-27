@@ -38,6 +38,9 @@ describe Rdkafka::Config do
 
     unless RUBY_PLATFORM == "java"
       it "expect to start new logger thread after fork and work" do
+        # The parent's logger thread dies in the child: start it here so the child always
+        # exercises restarting a dead thread, whatever test ran before
+        described_class.ensure_log_thread
         reader, writer = IO.pipe
 
         pid = fork do
