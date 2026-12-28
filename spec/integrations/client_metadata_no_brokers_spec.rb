@@ -7,8 +7,8 @@
 # librdkafka takes such a response as valid and removes every broker it knows
 # (confluentinc/librdkafka#5301). karafka-rdkafka carries
 # `dist/patches/rdkafka_metadata_no_brokers.patch` for it, and
-# `dist/patches/rdkafka_describe_topics_metadata_error.patch` so that `Admin#describe_topics` raises
-# the error of the rejected response instead of aborting the process.
+# `dist/patches/rdkafka_describe_metadata_error.patch` so that `Admin#describe_topics` and
+# `Admin#describe_cluster` raise the error of the rejected response instead of aborting the process.
 #
 # Without the patch, a client with `metadata.recovery.strategy: none` never gets a broker again.
 # With the default `rebootstrap` it usually recovers, but can lose its re-bootstrap in a race
@@ -21,8 +21,8 @@
 #
 # Exit codes:
 # - 0: with each strategy, the same producer delivered and the same group consumer received a
-#   message after the responses with no brokers, and `#metadata`, `Producer#partition_count` and
-#   `Admin#describe_topics` raised `partial` in between
+#   message after the responses with no brokers, and `#metadata`, `Producer#partition_count`,
+#   `Admin#describe_topics` and `Admin#describe_cluster` raised `partial` in between
 # - 1 or an abort: otherwise
 
 require_relative "support/mock_cluster"
@@ -141,15 +141,27 @@ Rdkafka::Config.logger = Logger.new(File::NULL)
   end
 end
 
-MockCluster.run do |cluster|
-  cluster.controller_id = 1
-  cluster.create_topic(TOPIC, 1)
-  admin = cluster.config.admin
-  describe = -> { admin.describe_topics([TOPIC]).wait(max_wait_timeout_ms: WAIT_SECONDS * 1_000) }
+# Both orders, as a call that gets no brokers can change what the next one does
+[%i[describe_topics describe_cluster], %i[describe_cluster describe_topics]].each do |operations|
+  MockCluster.run do |cluster|
+    cluster.controller_id = 1
+    cluster.create_topic(TOPIC, 1)
+    admin = cluster.config.admin
+    calls = {
+      describe_topics: -> { admin.describe_topics([TOPIC]).wait(max_wait_timeout_ms: WAIT_SECONDS * 1_000) },
+      describe_cluster: -> { admin.describe_cluster.wait(max_wait_timeout_ms: WAIT_SECONDS * 1_000) }
+    }
 
-  assert_equal(nil, error_code(&describe), "describe_topics with a broker", hard: true)
-  cluster.remove_broker_from_metadata(1)
-  assert_equal(:partial, error_code(&describe), "describe_topics with no brokers", hard: true)
+    operations.each do |operation|
+      assert_equal(nil, error_code(&calls[operation]), "#{operation} with a broker", hard: true)
+    end
 
-  admin.close
+    cluster.remove_broker_from_metadata(1)
+
+    operations.each do |operation|
+      assert_equal(:partial, error_code(&calls[operation]), "#{operation} with no brokers", hard: true)
+    end
+
+    admin.close
+  end
 end
