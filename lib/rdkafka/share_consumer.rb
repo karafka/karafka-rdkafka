@@ -35,7 +35,9 @@ module Rdkafka
   #   only after the call has returned and released the gate. `Thread#raise` and `Timeout` never
   #   strand the gate: delivered inside a served callback they are absorbed by FFI and the call
   #   completes as if uninterrupted (the raised error itself can be lost); delivered after the
-  #   call has returned they propagate to the caller as usual. This class is deliberately not built
+  #   call has returned they propagate to the caller as usual - and an interrupt delivered as
+  #   {#poll} returns, before its batch is stored, loses that batch: it is never destroyed and
+  #   its records never reach the caller. This class is deliberately not built
   #   on {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
   #   are all serviced from within {#poll}, or from {#events_poll} when the caller is not polling
   #   for records) and the native handle must never be used from a polling thread, so only the
@@ -255,6 +257,10 @@ module Rdkafka
     #   next poll accepts it.
     # @raise [RdkafkaError] When polling fails at the batch level (for example unacknowledged
     #   records in explicit mode)
+    # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the polling thread
+    #   with `Thread#raise`: the interrupt cannot end the native poll early - it is raised as the
+    #   call returns, before the batch is stored. The batch can then be lost and never destroyed,
+    #   and `#close` can wait for it forever. Use `timeout_ms` to bound the wait instead.
     def poll(timeout_ms = Defaults::SHARE_CONSUMER_POLL_TIMEOUT_MS)
       with_native(__method__) do |native|
         messages_ptr = FFI::MemoryPointer.new(:pointer)
@@ -320,6 +326,10 @@ module Rdkafka
     #   block until any events available.
     # @return [Integer] number of events served
     # @raise [ClosedConsumerError] when the consumer is closed or closing
+    # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the calling thread
+    #   with `Thread#raise`: the interrupt cannot end the native call early - it is delivered
+    #   inside a callback served during the call, or only as the call returns. Use `timeout_ms`
+    #   to bound the wait instead.
     def events_poll(timeout_ms = Defaults::SHARE_CONSUMER_EVENTS_POLL_TIMEOUT_MS)
       with_native(__method__) do |native|
         # The main queue lives on the rd_kafka_t the share handle wraps (rkshare_rk), which is the
@@ -340,6 +350,10 @@ module Rdkafka
     # @raise [ClosedConsumerError] when the consumer is closed or closing
     #
     # @see #events_poll for more details on when to use this method
+    # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the calling thread
+    #   with `Thread#raise`: the interrupt cannot end the native call early - it is delivered
+    #   inside a callback served during the call, or only as the call returns. Use `timeout_ms`
+    #   to bound the wait instead.
     def events_poll_nb(timeout_ms = 0)
       with_native(__method__) do |native|
         inner = Rdkafka::Bindings::NativeShareConsumer.new(native)[:rkshare_rk]

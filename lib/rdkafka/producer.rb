@@ -202,6 +202,9 @@ module Rdkafka
     #
     # @return [true] Returns true on success
     # @raise [RdkafkaError] if initialization fails
+    # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the calling thread
+    #   with `Thread#raise`: the interrupt cannot end the native call early; delivered as the
+    #   call returns it discards the result, leaving the outcome unknown to the caller.
     def init_transactions
       closed_producer_check(__method__)
 
@@ -216,6 +219,9 @@ module Rdkafka
     #
     # @return [true] Returns true on success
     # @raise [RdkafkaError] if beginning the transaction fails
+    # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the calling thread
+    #   with `Thread#raise`: the interrupt cannot end the native call early; delivered as the
+    #   call returns it discards the result, leaving the outcome unknown to the caller.
     def begin_transaction
       closed_producer_check(__method__)
 
@@ -231,6 +237,10 @@ module Rdkafka
     # @param timeout_ms [Integer] Timeout in milliseconds (-1 for infinite)
     # @return [true] Returns true on success
     # @raise [RdkafkaError] if committing the transaction fails
+    # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the calling thread
+    #   with `Thread#raise`: the interrupt cannot end the native call early; delivered as the
+    #   call returns it discards the result, leaving the outcome unknown to the caller. Use
+    #   `timeout_ms` to bound the wait instead.
     def commit_transaction(timeout_ms = -1)
       closed_producer_check(__method__)
 
@@ -246,6 +256,10 @@ module Rdkafka
     # @param timeout_ms [Integer] Timeout in milliseconds (-1 for infinite)
     # @return [true] Returns true on success
     # @raise [RdkafkaError] if aborting the transaction fails
+    # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the calling thread
+    #   with `Thread#raise`: the interrupt cannot end the native call early; delivered as the
+    #   call returns it discards the result, leaving the outcome unknown to the caller. Use
+    #   `timeout_ms` to bound the wait instead.
     def abort_transaction(timeout_ms = -1)
       closed_producer_check(__method__)
 
@@ -261,6 +275,10 @@ module Rdkafka
     # @param tpl [Consumer::TopicPartitionList]
     # @param timeout_ms [Integer] offsets send timeout
     # @note Use **only** in the context of an active transaction
+    # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the calling thread
+    #   with `Thread#raise`: the interrupt cannot end the native call early; delivered as the
+    #   call returns it discards the result, leaving the outcome unknown to the caller. Use
+    #   `timeout_ms` to bound the wait instead.
     def send_offsets_to_transaction(consumer, tpl, timeout_ms = Defaults::PRODUCER_SEND_OFFSETS_TIMEOUT_MS)
       closed_producer_check(__method__)
 
@@ -318,6 +336,10 @@ module Rdkafka
     #   should be no other errors.
     #
     # @note For `timed_out` we do not raise an error to keep it backwards compatible
+    # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the calling thread
+    #   with `Thread#raise`: the interrupt cannot end the native flush early - it is delivered
+    #   inside a callback served during the call, or as the call returns, discarding the flush
+    #   result. Use `timeout_ms` to bound the wait instead.
     def flush(timeout_ms = Defaults::PRODUCER_FLUSH_TIMEOUT_MS)
       closed_producer_check(__method__)
 
