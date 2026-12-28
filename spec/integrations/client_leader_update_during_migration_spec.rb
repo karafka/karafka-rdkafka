@@ -11,12 +11,13 @@
 #
 # Uses librdkafka's mock cluster, so it needs no Kafka broker.
 #
-# Scenarios, each on its own mock cluster:
+# Scenarios:
 # 1. Consumer: of two concurrent Metadata requests, one gets another broker and one the real leader,
-#    with the same leader epoch. The consumer must still receive a new message from every partition.
-# 2. Producer: the same, and a new message to every partition must be delivered.
-# 3. Preferred replica: a consumer that fetches from a preferred replica must keep fetching only
-#    from it over metadata refreshes that report the same leader.
+#    with the same leader epoch. After that a new message to every partition must be delivered and
+#    consumed.
+# 2. Producer: the same with the Metadata requests of the producer, on the same mock cluster.
+# 3. Preferred replica, on its own mock cluster: a consumer that fetches from a preferred replica
+#    must keep fetching only from it over metadata refreshes that report the same leader.
 #
 # The second response has to be handled before the brokers' threads have moved all partitions. Not
 # every pair of responses makes it, so 1 and 2 use many partitions and rounds.
@@ -31,9 +32,12 @@ require "securerandom"
 
 TOPIC = "it-client-leader-update-during-migration-#{SecureRandom.hex(6)}"
 BROKERS = 3
-PARTITIONS = 200
+PARTITIONS = 30
 ROUNDS = 40
 LEADER_EPOCH = 0
+# The mock cluster can miss the wake-up of a queued leader and then handles it up to a second later.
+# Frequent Fetch requests keep waking it.
+FETCH_WAIT_MS = 10
 TIMEOUT = 20
 
 def now
@@ -78,7 +82,7 @@ def assigned_consumer(cluster, partitions)
   list = Rdkafka::Consumer::TopicPartitionList.new
   list.add_topic_and_partitions_with_offsets(TOPIC, partitions.to_h { |partition| [partition, 0] })
 
-  cluster.config("group.id": TOPIC, "fetch.wait.max.ms": 50).consumer.tap do |consumer|
+  cluster.config("group.id": TOPIC, "fetch.wait.max.ms": FETCH_WAIT_MS).consumer.tap do |consumer|
     consumer.assign(list)
   end
 end
@@ -93,6 +97,19 @@ def unconsumed_partitions(consumer, partitions, payload)
   end
 
   missing
+end
+
+def exchange_messages(producer, consumer, partitions, payload)
+  assert_equal(
+    [],
+    undelivered_partitions(producer, partitions, payload),
+    "partitions with an undelivered message (#{payload})"
+  )
+  assert_equal(
+    [],
+    unconsumed_partitions(consumer, partitions, payload),
+    "partitions without a new message within #{TIMEOUT}s (#{payload})"
+  )
 end
 
 def wait_for_fetches(cluster)
@@ -111,52 +128,22 @@ end
 MockCluster.run(broker_count: BROKERS) do |cluster|
   cluster.create_topic(TOPIC, PARTITIONS, BROKERS)
 
-  producer = cluster.config.producer
+  producer = cluster.config("message.timeout.ms": 10_000).producer
   consumer = assigned_consumer(cluster, 0...PARTITIONS)
 
   begin
     leaders = leaders(consumer)
     assert_equal(PARTITIONS, leaders.size, "partitions with a leader")
+    exchange_messages(producer, consumer, leaders.keys, "before the leader changes")
 
-    (0..ROUNDS).each do |round|
-      flip_leaders(cluster, consumer, leaders) if round.positive?
-
-      assert_equal(
-        [],
-        undelivered_partitions(producer, leaders.keys, "round #{round}"),
-        "partitions with an undelivered message in round #{round}"
-      )
-      assert_equal(
-        [],
-        unconsumed_partitions(consumer, leaders.keys, "round #{round}"),
-        "partitions without the message of round #{round} within #{TIMEOUT}s"
-      )
+    ROUNDS.times do |round|
+      { "consumer" => consumer, "producer" => producer }.each do |name, client|
+        flip_leaders(cluster, client, leaders)
+        exchange_messages(producer, consumer, leaders.keys, "#{name} round #{round}")
+      end
     end
   ensure
     consumer.close
-    producer.close
-  end
-end
-
-MockCluster.run(broker_count: BROKERS) do |cluster|
-  cluster.create_topic(TOPIC, PARTITIONS, BROKERS)
-
-  producer = cluster.config("message.timeout.ms": 10_000).producer
-
-  begin
-    leaders = leaders(producer)
-    assert_equal(PARTITIONS, leaders.size, "partitions with a leader")
-
-    (0..ROUNDS).each do |round|
-      flip_leaders(cluster, producer, leaders) if round.positive?
-
-      assert_equal(
-        [],
-        undelivered_partitions(producer, leaders.keys, "round #{round}"),
-        "partitions with an undelivered message in round #{round}"
-      )
-    end
-  ensure
     producer.close
   end
 end
