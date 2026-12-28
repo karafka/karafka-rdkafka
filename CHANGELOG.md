@@ -353,14 +353,14 @@
 - [Enhancement] Bump librdkafka to 2.6.1
 - [Enhancement] Use default oauth callback if none is passed (bachmanity1)
 - [Enhancement] Expose `rd_kafka_global_init` to mitigate macos forking issues.
-- [Patch] Keep a partition from staying on a broker that is not its leader after two leader changes in quick succession, by patching the bundled librdkafka. A consumer stopped receiving its messages without an error, and a producer failed them with `msg_timed_out`.
+- [Patch] Retire no longer needed cooperative-sticky patch.
 
 ## 0.17.6 (2024-09-03)
 - [Fix] Fix incorrectly behaving CI on failures. 
 - [Fix] Fix invalid patches librdkafka references.
 
 ## 0.17.5 (2024-09-03)
-- [Patch] Keep a partition from staying on a broker that is not its leader after two leader changes in quick succession, by patching the bundled librdkafka. A consumer stopped receiving its messages without an error, and a producer failed them with `msg_timed_out`.
+- [Patch] Patch with "Add forward declaration to fix compilation without ssl" fix
 
 ## 0.17.4 (2024-09-02)
 - [Enhancement] Bump librdkafka to 2.5.3
@@ -375,7 +375,7 @@
 
 ## 0.17.1 (2024-08-01)
 - [Enhancement] Support ability to release patches to librdkafka.
-- [Patch] Keep a partition from staying on a broker that is not its leader after two leader changes in quick succession, by patching the bundled librdkafka. A consumer stopped receiving its messages without an error, and a producer failed them with `msg_timed_out`.
+- [Patch] Patch cooperative-sticky assignments in librdkafka.
 
 ## 0.17.0 (2024-07-21)
 - [Enhancement] Bump librdkafka to 2.5.0
