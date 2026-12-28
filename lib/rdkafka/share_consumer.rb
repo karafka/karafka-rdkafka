@@ -33,10 +33,12 @@ module Rdkafka
   #   unless the OS happens to reuse that id, and a normal process exit then fails. Nothing is
   #   stranded when the call serves no callback after the interrupt: the kill is then delivered
   #   only after the call has returned and released the gate. `Thread#raise` and `Timeout` never
-  #   strand the gate: delivered inside a served callback FFI stores them and re-raises them in
-  #   the serving thread as the call returns, unless a later callback served during the same
-  #   call clears them - then the call completes as if uninterrupted and the raised error is
-  #   lost; delivered after the call has returned they propagate to the caller as usual.
+  #   strand the gate: delivered inside a served callback they are lost if the callback rescues
+  #   them (the statistics and acknowledgement commit callbacks log and swallow every
+  #   exception) or if a later callback served during the same call clears the exception FFI
+  #   stored - the call then completes as if uninterrupted; otherwise FFI re-raises them in the
+  #   serving thread as the call returns; delivered after the call has returned they propagate
+  #   to the caller as usual.
   #   Whenever such an interrupt is raised as {#poll} returns, before its batch is stored, that
   #   batch is lost: it is never destroyed and its records never reach the caller - in explicit
   #   mode every later {#poll} then fails with an unacknowledged-records error. This class is
