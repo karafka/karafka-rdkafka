@@ -33,11 +33,14 @@ module Rdkafka
   #   unless the OS happens to reuse that id, and a normal process exit then fails. Nothing is
   #   stranded when the call serves no callback after the interrupt: the kill is then delivered
   #   only after the call has returned and released the gate. `Thread#raise` and `Timeout` never
-  #   strand the gate: delivered inside a served callback they are absorbed by FFI and the call
-  #   completes as if uninterrupted (the raised error itself can be lost); delivered after the
-  #   call has returned they propagate to the caller as usual - and an interrupt delivered as
-  #   {#poll} returns, before its batch is stored, loses that batch: it is never destroyed and
-  #   its records never reach the caller. This class is deliberately not built
+  #   strand the gate: delivered inside a served callback FFI stores them and re-raises them in
+  #   the serving thread as the call returns, unless a later callback served during the same
+  #   call clears them - then the call completes as if uninterrupted and the raised error is
+  #   lost; delivered after the call has returned they propagate to the caller as usual.
+  #   Whenever such an interrupt is raised as {#poll} returns, before its batch is stored, that
+  #   batch is lost: it is never destroyed and its records never reach the caller - in explicit
+  #   mode every later {#poll} then fails with an unacknowledged-records error. This class is
+  #   deliberately not built
   #   on {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
   #   are all serviced from within {#poll}, or from {#events_poll} when the caller is not polling
   #   for records) and the native handle must never be used from a polling thread, so only the
@@ -258,9 +261,10 @@ module Rdkafka
     # @raise [RdkafkaError] When polling fails at the batch level (for example unacknowledged
     #   records in explicit mode)
     # @note Do not wrap this call in `Timeout.timeout` and do not interrupt the polling thread
-    #   with `Thread#raise`: the interrupt cannot end the native poll early - it is raised as the
-    #   call returns, before the batch is stored. The batch can then be lost and never destroyed,
-    #   and `#close` can wait for it forever. Use `timeout_ms` to bound the wait instead.
+    #   with `Thread#raise`: the interrupt cannot end the native poll early - it is raised only
+    #   once the call returns, or is lost inside a callback served during it. Raised before the
+    #   batch is stored, it can lose the batch and leave it never destroyed, and `#close` can
+    #   then wait for it forever. Use `timeout_ms` to bound the wait instead.
     def poll(timeout_ms = Defaults::SHARE_CONSUMER_POLL_TIMEOUT_MS)
       with_native(__method__) do |native|
         messages_ptr = FFI::MemoryPointer.new(:pointer)
