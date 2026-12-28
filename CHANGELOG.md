@@ -6,6 +6,7 @@
 - [Enhancement] Lower the CPU cost of `Producer#produce` for messages with up to 64 KB of payload, key and headers (about 30% less process CPU per small message), with 6 fewer allocations per message.
 - [Change] Requiring the gem no longer loads the `objspace` standard library. Code that uses its methods (such as `ObjectSpace.memsize_of`) must now require it itself.
 - [Maintenance] `ShareConsumer#close` called from one of the consumer's own callbacks can hang forever. It may now log that it is waiting for the consumer's in-flight calls. Do not close a share consumer from its own callbacks.
+- [Patch] Keep a partition from staying on a broker that is not its leader after two leader changes in quick succession, by patching the bundled librdkafka. A consumer stopped receiving its messages without an error, and a producer failed them with `msg_timed_out`.
 
 ## 0.32.4 (2026-12-15)
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
@@ -352,14 +353,14 @@
 - [Enhancement] Bump librdkafka to 2.6.1
 - [Enhancement] Use default oauth callback if none is passed (bachmanity1)
 - [Enhancement] Expose `rd_kafka_global_init` to mitigate macos forking issues.
-- [Patch] Retire no longer needed cooperative-sticky patch.
+- [Patch] Keep a partition from staying on a broker that is not its leader after two leader changes in quick succession, by patching the bundled librdkafka. A consumer stopped receiving its messages without an error, and a producer failed them with `msg_timed_out`.
 
 ## 0.17.6 (2024-09-03)
 - [Fix] Fix incorrectly behaving CI on failures. 
 - [Fix] Fix invalid patches librdkafka references.
 
 ## 0.17.5 (2024-09-03)
-- [Patch] Patch with "Add forward declaration to fix compilation without ssl" fix
+- [Patch] Keep a partition from staying on a broker that is not its leader after two leader changes in quick succession, by patching the bundled librdkafka. A consumer stopped receiving its messages without an error, and a producer failed them with `msg_timed_out`.
 
 ## 0.17.4 (2024-09-02)
 - [Enhancement] Bump librdkafka to 2.5.3
@@ -374,7 +375,7 @@
 
 ## 0.17.1 (2024-08-01)
 - [Enhancement] Support ability to release patches to librdkafka.
-- [Patch] Patch cooperative-sticky assignments in librdkafka.
+- [Patch] Keep a partition from staying on a broker that is not its leader after two leader changes in quick succession, by patching the bundled librdkafka. A consumer stopped receiving its messages without an error, and a producer failed them with `msg_timed_out`.
 
 ## 0.17.0 (2024-07-21)
 - [Enhancement] Bump librdkafka to 2.5.0
