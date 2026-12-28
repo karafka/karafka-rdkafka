@@ -56,6 +56,7 @@ class MockCluster
     attach_function :rd_kafka_mock_broker_remove_from_metadata, %i[pointer int32], :int
     attach_function :rd_kafka_mock_broker_add, %i[pointer int32], :int
     attach_function :rd_kafka_mock_partition_set_leader, %i[pointer string int32 int32], :int
+    attach_function :rd_kafka_mock_set_controller_id, %i[pointer int32], :void
     attach_function :rd_kafka_mock_set_apiversion, %i[pointer int16 int16 int16], :int
     attach_function :rd_kafka_mock_push_request_errors_array, %i[pointer int16 size_t pointer], :void
     attach_function(
@@ -121,6 +122,14 @@ class MockCluster
     response = Bindings.rd_kafka_mock_set_apiversion(@cluster, API_KEYS.fetch(api), 0, max_version)
 
     raise Rdkafka::RdkafkaError.new(response) unless response.zero?
+  end
+
+  # Sets the controller. The default controller id matches no broker, so clients never send the
+  # admin requests that go to the controller.
+  #
+  # @param broker_id [Integer] id of the new controller
+  def controller_id=(broker_id)
+    Bindings.rd_kafka_mock_set_controller_id(@cluster, broker_id)
   end
 
   # Leaves a broker out of the Metadata responses. It keeps its connections and still answers

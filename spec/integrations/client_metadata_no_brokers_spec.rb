@@ -1,14 +1,18 @@
 # frozen_string_literal: true
 
 # This integration test verifies that a producer and a consumer keep working after the cluster
-# answers Metadata requests with topics but no brokers, as a fenced single-node KRaft broker does.
+# answers Metadata requests with topics but no brokers, as a fenced single-node KRaft broker does,
+# and that metadata calls raise `partial` meanwhile.
 #
 # librdkafka takes such a response as valid and removes every broker it knows
 # (confluentinc/librdkafka#5301). karafka-rdkafka carries
-# `dist/patches/rdkafka_metadata_no_brokers.patch` for it.
+# `dist/patches/rdkafka_metadata_no_brokers.patch` for it, and
+# `dist/patches/rdkafka_describe_topics_metadata_error.patch` so that `Admin#describe_topics` raises
+# the error of the rejected response instead of aborting the process.
 #
 # Without the patch, a client with `metadata.recovery.strategy: none` never gets a broker again.
-# With the default `rebootstrap` it usually recovers, but can lose its re-bootstrap in a race.
+# With the default `rebootstrap` it usually recovers, but can lose its re-bootstrap in a race
+# (confluentinc/librdkafka#5715).
 #
 # The only broker of the mock cluster is left out of the Metadata responses until the client logs
 # one with no brokers. Then a second broker is added, so the responses list a broker again.
@@ -16,9 +20,10 @@
 # Uses librdkafka's mock cluster, so it needs no Kafka broker.
 #
 # Exit codes:
-# - 0: with each strategy, the same producer delivered and the same consumer received a message
-#   after the responses with no brokers, and `#metadata` raised `partial` in between
-# - 1: otherwise
+# - 0: with each strategy, the same producer delivered and the same group consumer received a
+#   message after the responses with no brokers, and `#metadata`, `Producer#partition_count` and
+#   `Admin#describe_topics` raised `partial` in between
+# - 1 or an abort: otherwise
 
 require_relative "support/mock_cluster"
 require_relative "support/assert"
@@ -57,11 +62,7 @@ def with_cluster(strategy)
 
     yield(
       cluster,
-      cluster.config(
-        debug: "metadata",
-        "metadata.recovery.strategy": strategy,
-        "topic.metadata.refresh.interval.ms": 500
-      )
+      cluster.config(debug: "metadata", "metadata.recovery.strategy": strategy)
     )
   end
 end
@@ -83,9 +84,11 @@ def restore_brokers(cluster)
   cluster.move_partition_leader(TOPIC, 0, cluster.add_broker)
 end
 
-def metadata_error(producer)
-  producer.metadata(TOPIC)
+def error_code
+  yield
   nil
+rescue Rdkafka::Producer::PartitionCountError => e
+  [e.class, e.cause.code]
 rescue Rdkafka::RdkafkaError => e
   e.code
 end
@@ -95,11 +98,19 @@ Rdkafka::Config.logger = Logger.new(File::NULL)
 
 %w[none rebootstrap].each do |strategy|
   with_cluster(strategy) do |cluster, config|
+    # An idle producer requests metadata only at this interval
+    config[:"topic.metadata.refresh.interval.ms"] = 500
     producer = config.producer
     assert_equal(nil, delivery_error(producer, "before"), "#{strategy}: first delivery", hard: true)
 
     lose_brokers(cluster, "#{strategy}: producer")
-    assert_equal(:partial, metadata_error(producer), "#{strategy}: metadata error", hard: true)
+    assert_equal(:partial, error_code { producer.metadata(TOPIC) }, "#{strategy}: metadata", hard: true)
+    assert_equal(
+      [Rdkafka::Producer::PartitionCountError, :partial],
+      error_code { producer.partition_count(TOPIC) },
+      "#{strategy}: partition count",
+      hard: true
+    )
     restore_brokers(cluster)
 
     assert_equal(nil, delivery_error(producer, "after"), "#{strategy}: last delivery", hard: true)
@@ -108,10 +119,9 @@ Rdkafka::Config.logger = Logger.new(File::NULL)
 
   with_cluster(strategy) do |cluster, config|
     config[:"group.id"] = TOPIC
+    config[:"auto.offset.reset"] = "earliest"
     consumer = config.consumer
-    partitions = Rdkafka::Consumer::TopicPartitionList.new
-    partitions.add_topic_and_partitions_with_offsets(TOPIC, 0 => 0)
-    consumer.assign(partitions)
+    consumer.subscribe(TOPIC)
 
     %w[before after].each do |payload|
       if payload == "after"
@@ -129,4 +139,17 @@ Rdkafka::Config.logger = Logger.new(File::NULL)
 
     consumer.close
   end
+end
+
+MockCluster.run do |cluster|
+  cluster.controller_id = 1
+  cluster.create_topic(TOPIC, 1)
+  admin = cluster.config.admin
+  describe = -> { admin.describe_topics([TOPIC]).wait(max_wait_timeout_ms: WAIT_SECONDS * 1_000) }
+
+  assert_equal(nil, error_code(&describe), "describe_topics with a broker", hard: true)
+  cluster.remove_broker_from_metadata(1)
+  assert_equal(:partial, error_code(&describe), "describe_topics with no brokers", hard: true)
+
+  admin.close
 end
