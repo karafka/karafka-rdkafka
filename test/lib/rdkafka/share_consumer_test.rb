@@ -299,21 +299,38 @@ describe Rdkafka::ShareConsumer do
       share_consumer # force creation in the parent so the child inherits a live, open handle
 
       pid = fork do
-        # In the child the inherited handle belongs to another process. Exit 0 only when it reports
-        # closed, its #close is a no-op leaving it closed, and a handle-touching call is rejected
-        # (rather than dereferencing the inherited handle).
-        inherited_reports_closed = share_consumer.closed?
-        share_consumer.close
-        rejected = begin
-          share_consumer.poll(0)
-          false
-        rescue Rdkafka::ClosedConsumerError
-          true
+        ok = false
+        begin
+          # In the child the inherited handle belongs to another process. Exit 0 only when it reports
+          # closed, its #close is a no-op leaving it closed, and a handle-touching call is rejected
+          # (rather than dereferencing the inherited handle).
+          inherited_reports_closed = share_consumer.closed?
+          share_consumer.close
+          rejected = begin
+            share_consumer.poll(0)
+            false
+          rescue Rdkafka::ClosedConsumerError
+            true
+          end
+          ok = inherited_reports_closed && share_consumer.closed? && rejected
+        rescue Exception => e
+          # exit! ends the process before Ruby prints the exception: show it here
+          $stderr.puts(e.full_message)
+        ensure
+          # Never run the parent's Minitest at_exit hooks in the child, whatever happened
+          exit!(ok ? 0 : 1)
         end
-        exit((inherited_reports_closed && share_consumer.closed? && rejected) ? 0 : 1)
       end
 
-      _, status = Process.wait2(pid)
+      begin
+        _, status = Process.waitpid2(pid)
+      ensure
+        # A hung child must not outlive the test: kill and reap it unless already reaped
+        if status.nil?
+          Process.kill(:KILL, pid)
+          Process.waitpid(pid)
+        end
+      end
 
       # A SIGSEGV here would mean the guard let the child destroy the handle
       assert_same(false, status.signaled?)
