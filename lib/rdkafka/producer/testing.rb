@@ -28,8 +28,7 @@ module Rdkafka
     # @example
     #   producer.trigger_test_fatal_error(47, "Test producer fencing")
     #
-    # @note Producer-only. `rd_kafka_test_fatal_error` freezes a consumer, so never call this
-    #   on a `Consumer`.
+    # @note Producer-only. Never call this on a `Consumer`.
     def trigger_test_fatal_error(error_code, reason)
       @native_kafka.with_inner do |inner|
         Rdkafka::Bindings.rd_kafka_test_fatal_error(inner, error_code, reason)
