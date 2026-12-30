@@ -357,13 +357,20 @@ describe Rdkafka::Metadata do
 
           assert_equal(1, @fetches)
           assert_equal(1, @metadata_destroys)
-          assert_equal(partitions.map { |p| p[:id] }, parsed.map { |p| p[:partition_id] })
-          assert_equal(
-            partitions.map { |p| (p[:error] == leaderless_code) ? -1 : p[:leader] },
-            parsed.map { |p| p[:leader] }
-          )
-          assert_equal(partitions.map { |p| p[:replicas] }, parsed.map { |p| p[:replicas] })
-          assert_equal(partitions.map { |p| p[:isrs] }, parsed.map { |p| p[:isrs] })
+          # Compare the whole partition hash so every field is proved, not just the leader: a
+          # leaderless partition keeps its id, replica and in-sync counts and their broker ids.
+          expected = partitions.map do |p|
+            {
+              partition_id: p[:id],
+              leader: (p[:error] == leaderless_code) ? -1 : p[:leader],
+              replica_count: p[:replicas].size,
+              in_sync_replica_brokers: p[:isrs].size,
+              replicas: p[:replicas],
+              isrs: p[:isrs]
+            }
+          end
+
+          assert_equal(expected, parsed)
         end
       end
 
