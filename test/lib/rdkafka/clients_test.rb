@@ -71,7 +71,7 @@ describe Rdkafka::Clients do
           described_class.close_all
           writer.write("#{parent_client.closed?.inspect}:#{child_client.closed?.inspect}")
           ok = true
-        rescue => e
+        rescue Exception => e
           # exit! ends the process before Ruby prints the exception: show it here
           $stderr.puts(e.full_message)
         ensure
