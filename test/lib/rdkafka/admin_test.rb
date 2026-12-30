@@ -2281,6 +2281,26 @@ describe Rdkafka::Admin do
       assert_equal(topic_name, admin.metadata(topic_name).topics.first[:topic_name])
     end
 
+    it "passes allow_leaderless through to Rdkafka::Metadata" do
+      admin
+      metadata = stub("metadata")
+      Rdkafka::Metadata.expects(:new)
+        .with(anything, topic_name, Rdkafka::Defaults::METADATA_TIMEOUT_MS, allow_leaderless: true)
+        .returns(metadata)
+
+      assert_same(metadata, admin.metadata(topic_name, allow_leaderless: true))
+    end
+
+    it "defaults allow_leaderless to false when it is not given" do
+      admin
+      metadata = stub("metadata")
+      Rdkafka::Metadata.expects(:new)
+        .with(anything, topic_name, Rdkafka::Defaults::METADATA_TIMEOUT_MS, allow_leaderless: false)
+        .returns(metadata)
+
+      assert_same(metadata, admin.metadata(topic_name))
+    end
+
     context "when admin is closed" do
       it "raises ClosedAdminError" do
         admin.close

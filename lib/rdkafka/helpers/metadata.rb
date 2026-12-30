@@ -13,15 +13,21 @@ module Rdkafka
       #
       # @param topic_name [String, nil] metadata about particular topic or all if nil
       # @param timeout_ms [Integer] metadata request timeout
+      # @param allow_leaderless [Boolean] when true, a partition reported without a leader
+      #   (partition-level +leader_not_available+) is returned in place with +:leader+ set to
+      #   -1 and its other fields, causing no retry and no raise. A partition of a new topic
+      #   whose leader is not elected yet comes back the same way, so callers must handle a -1
+      #   leader. Topic-level errors and every other partition error still retry or raise as
+      #   before. Off by default: existing callers expect a real broker id in +:leader+.
       # @return [Rdkafka::Metadata] requested metadata
-      def metadata(topic_name = nil, timeout_ms = Defaults::METADATA_TIMEOUT_MS)
+      def metadata(topic_name = nil, timeout_ms = Defaults::METADATA_TIMEOUT_MS, allow_leaderless: false)
         closed_check(__method__)
 
         @native_kafka.with_inner do |inner|
           # Must stay fully qualified: this module is itself named `Metadata`, so a bare
           # `Metadata.new` here would resolve to `Rdkafka::Helpers::Metadata` (no `.new`) instead
           # of this class.
-          Rdkafka::Metadata.new(inner, topic_name, timeout_ms)
+          Rdkafka::Metadata.new(inner, topic_name, timeout_ms, allow_leaderless: allow_leaderless)
         end
       end
     end

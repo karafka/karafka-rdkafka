@@ -21,8 +21,21 @@ module Rdkafka
     # @param native_client [FFI::Pointer] pointer to the native Kafka client
     # @param topic_name [String, nil] specific topic to fetch metadata for, or nil for all topics
     # @param timeout_ms [Integer] timeout in milliseconds
+    # @param allow_leaderless [Boolean] when true, a partition reported without a leader
+    #   (partition-level +leader_not_available+) is returned in place with +:leader+ set to
+    #   -1 and its other fields, causing no retry and no raise. A partition of a new topic
+    #   whose leader is not elected yet comes back the same way, so callers must handle a -1
+    #   leader. Topic-level errors and every other partition error still retry or raise as
+    #   before. Off by default: existing callers expect a real broker id in +:leader+.
     # @raise [RdkafkaError] when metadata fetch fails
-    def initialize(native_client, topic_name = nil, timeout_ms = Defaults::METADATA_TIMEOUT_MS)
+    def initialize(
+      native_client,
+      topic_name = nil,
+      timeout_ms = Defaults::METADATA_TIMEOUT_MS,
+      allow_leaderless: false
+    )
+      @allow_leaderless = allow_leaderless
+
       attempt = 0
       deadline = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) +
         Defaults::METADATA_RETRY_BUDGET_MS / 1_000.0
@@ -116,8 +129,17 @@ module Rdkafka
 
         partitions = Array.new(topic[:partition_count]) do |j|
           partition = PartitionMetadata.new(topic[:partitions_metadata] + (j * PartitionMetadata.size))
-          RdkafkaError.validate!(partition[:rd_kafka_resp_err])
-          partition.to_h
+
+          if @allow_leaderless &&
+              partition[:rd_kafka_resp_err] == Rdkafka::Bindings::RD_KAFKA_RESP_ERR_LEADER_NOT_AVAILABLE
+            # librdkafka reports a partition whose leader broker is down with a partition-level
+            # leader_not_available. Normalize the leader to -1 rather than pass through whatever the
+            # native struct holds, so a leaderless partition always reads the same way to callers.
+            partition.to_h.merge(leader: -1)
+          else
+            RdkafkaError.validate!(partition[:rd_kafka_resp_err])
+            partition.to_h
+          end
         end
         topic.to_h.merge!(partitions: partitions)
       end

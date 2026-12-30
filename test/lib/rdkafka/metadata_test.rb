@@ -221,5 +221,269 @@ describe Rdkafka::Metadata do
       # is honoured) nor up to METADATA_MAX_RETRIES (the budget stops it).
       assert_equal(Rdkafka::Defaults::METADATA_MIN_ATTEMPTS, calls)
     end
+
+    context "when a partition has no leader" do
+      # Builds a native metadata struct from a description of topics so the real parse path reads
+      # exactly the partitions under test. Each topic is a Hash of +:name+, optional +:error+ and
+      # +:partitions+; each partition a Hash of +:id+, optional +:error+, +:leader+ and the
+      # +:replicas+ / +:isrs+ broker-id arrays. Returns the metadata pointer and every backing
+      # pointer; the caller must keep the second value referenced until it finishes asserting, or
+      # the GC frees the struct mid-parse.
+      def build_metadata(topics)
+        keep = []
+        topics_ptr = FFI::MemoryPointer.new(Rdkafka::Metadata::TopicMetadata.size * topics.size)
+        keep << topics_ptr
+
+        topics.each_with_index do |topic, i|
+          topic_struct = Rdkafka::Metadata::TopicMetadata.new(
+            topics_ptr + (i * Rdkafka::Metadata::TopicMetadata.size)
+          )
+          name_ptr = FFI::MemoryPointer.from_string(topic[:name])
+          keep << name_ptr
+          topic_struct.pointer.put_pointer(Rdkafka::Metadata::TopicMetadata.offset_of(:topic_name), name_ptr)
+          topic_struct[:rd_kafka_resp_err] = topic.fetch(:error, 0)
+
+          partitions = topic.fetch(:partitions, [])
+          topic_struct[:partition_count] = partitions.size
+          next if partitions.empty?
+
+          partitions_ptr = FFI::MemoryPointer.new(Rdkafka::Metadata::PartitionMetadata.size * partitions.size)
+          keep << partitions_ptr
+          partitions.each_with_index do |partition, j|
+            partition_struct = Rdkafka::Metadata::PartitionMetadata.new(
+              partitions_ptr + (j * Rdkafka::Metadata::PartitionMetadata.size)
+            )
+            partition_struct[:partition_id] = partition[:id]
+            partition_struct[:rd_kafka_resp_err] = partition.fetch(:error, 0)
+            partition_struct[:leader] = partition.fetch(:leader, 1)
+            write_broker_ids(partition_struct, :replicas, :replica_count, partition.fetch(:replicas, []), keep)
+            write_broker_ids(partition_struct, :isrs, :in_sync_replica_brokers, partition.fetch(:isrs, []), keep)
+          end
+          topic_struct[:partitions_metadata] = partitions_ptr
+        end
+
+        meta_buf = FFI::MemoryPointer.new(Rdkafka::Metadata::Metadata.size)
+        keep << meta_buf
+        meta = Rdkafka::Metadata::Metadata.new(meta_buf)
+        meta[:brokers_count] = 0
+        meta[:topics_count] = topics.size
+        meta[:topics_metadata] = topics_ptr
+
+        [meta_buf, keep]
+      end
+
+      # Writes a replicas / isrs broker-id array into a partition struct and records its pointer.
+      def write_broker_ids(partition_struct, pointer_field, count_field, ids, keep)
+        partition_struct[count_field] = ids.size
+
+        if ids.empty?
+          partition_struct[pointer_field] = FFI::Pointer::NULL
+        else
+          ids_ptr = FFI::MemoryPointer.new(:int32, ids.size)
+          ids_ptr.write_array_of_int32(ids)
+          keep << ids_ptr
+          partition_struct[pointer_field] = ids_ptr
+        end
+      end
+
+      # Stubs the native fetch to hand back +metadata_ptr+ on every call and counts the calls.
+      def stub_metadata_fetch(metadata_ptr)
+        @fetches = 0
+
+        Rdkafka::Bindings.stubs(:rd_kafka_metadata).with do |_client, _flag, _topic, ptr, _timeout|
+          ptr.write_pointer(metadata_ptr)
+          @fetches += 1
+        end.returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR)
+      end
+
+      leaderless_code = Rdkafka::Bindings::RD_KAFKA_RESP_ERR_LEADER_NOT_AVAILABLE
+      let(:other_partition_error) { error_code_replica_not_available }
+
+      it "retries then raises when the flag is left off" do
+        meta, _keep = build_metadata(
+          [{ name: topic_name, partitions: [
+            { id: 0, error: leaderless_code, leader: -1, replicas: [2], isrs: [] },
+            { id: 1, leader: 1, replicas: [1], isrs: [1] }
+          ] }]
+        )
+        stub_metadata_fetch(meta)
+
+        error = assert_raises(Rdkafka::RdkafkaError) { described_class.new(native_kafka, topic_name, 10) }
+
+        assert_equal(:leader_not_available, error.code)
+        assert_equal(Rdkafka::Defaults::METADATA_MAX_RETRIES + 1, @fetches)
+      end
+
+      it "retries then raises when the flag is explicitly false" do
+        meta, _keep = build_metadata(
+          [{ name: topic_name, partitions: [{ id: 0, error: leaderless_code, leader: -1, replicas: [2], isrs: [] }] }]
+        )
+        stub_metadata_fetch(meta)
+
+        error = assert_raises(Rdkafka::RdkafkaError) do
+          described_class.new(native_kafka, topic_name, 10, allow_leaderless: false)
+        end
+
+        assert_equal(:leader_not_available, error.code)
+        assert_equal(Rdkafka::Defaults::METADATA_MAX_RETRIES + 1, @fetches)
+      end
+
+      {
+        "first" => [
+          { id: 2, error: leaderless_code, leader: -1, replicas: [2], isrs: [] },
+          { id: 0, leader: 7, replicas: [7], isrs: [7] },
+          { id: 1, leader: 9, replicas: [9], isrs: [9] }
+        ],
+        "middle" => [
+          { id: 2, leader: 7, replicas: [7], isrs: [7] },
+          { id: 0, error: leaderless_code, leader: -1, replicas: [2], isrs: [] },
+          { id: 1, leader: 9, replicas: [9], isrs: [9] }
+        ],
+        "last" => [
+          { id: 1, leader: 9, replicas: [9], isrs: [9] },
+          { id: 0, error: leaderless_code, leader: -1, replicas: [2], isrs: [] }
+        ],
+        "all" => [
+          { id: 1, error: leaderless_code, leader: -1, replicas: [2], isrs: [] },
+          { id: 0, error: leaderless_code, leader: -1, replicas: [3], isrs: [] }
+        ]
+      }.each do |position, partitions|
+        it "returns every partition in order when the leaderless one is #{position}" do
+          meta, _keep = build_metadata([{ name: topic_name, partitions: partitions }])
+          stub_metadata_fetch(meta)
+
+          result = described_class.new(native_kafka, topic_name, 10, allow_leaderless: true)
+          parsed = result.topics.first[:partitions]
+
+          assert_equal(1, @fetches)
+          assert_equal(1, @metadata_destroys)
+          assert_equal(partitions.map { |p| p[:id] }, parsed.map { |p| p[:partition_id] })
+          assert_equal(
+            partitions.map { |p| (p[:error] == leaderless_code) ? -1 : p[:leader] },
+            parsed.map { |p| p[:leader] }
+          )
+          assert_equal(partitions.map { |p| p[:replicas] }, parsed.map { |p| p[:replicas] })
+          assert_equal(partitions.map { |p| p[:isrs] }, parsed.map { |p| p[:isrs] })
+        end
+      end
+
+      it "forces leader -1 even when the native leader is not -1" do
+        meta, _keep = build_metadata(
+          [{ name: topic_name, partitions: [{ id: 0, error: leaderless_code, leader: 4, replicas: [2], isrs: [] }] }]
+        )
+        stub_metadata_fetch(meta)
+
+        result = described_class.new(native_kafka, topic_name, 10, allow_leaderless: true)
+
+        assert_equal([-1], result.topics.first[:partitions].map { |p| p[:leader] })
+      end
+
+      it "raises another partition error with the flag on" do
+        meta, _keep = build_metadata(
+          [{ name: topic_name,
+             partitions: [{ id: 0, error: other_partition_error, leader: 1, replicas: [1], isrs: [1] }] }]
+        )
+        stub_metadata_fetch(meta)
+
+        error = assert_raises(Rdkafka::RdkafkaError) do
+          described_class.new(native_kafka, topic_name, 10, allow_leaderless: true)
+        end
+
+        assert_equal(:replica_not_available, error.code)
+        assert_equal(1, @fetches)
+      end
+
+      it "raises another partition error that follows a leaderless partition" do
+        meta, _keep = build_metadata(
+          [{ name: topic_name, partitions: [
+            { id: 0, error: leaderless_code, leader: -1, replicas: [2], isrs: [] },
+            { id: 1, error: other_partition_error, leader: 1, replicas: [1], isrs: [1] }
+          ] }]
+        )
+        stub_metadata_fetch(meta)
+
+        error = assert_raises(Rdkafka::RdkafkaError) do
+          described_class.new(native_kafka, topic_name, 10, allow_leaderless: true)
+        end
+
+        assert_equal(:replica_not_available, error.code)
+        assert_equal(1, @fetches)
+      end
+
+      it "still retries and raises a topic-level leader_not_available with the flag on" do
+        meta, _keep = build_metadata(
+          [{ name: topic_name, error: leaderless_code, partitions: [
+            { id: 0, error: leaderless_code, leader: -1, replicas: [2], isrs: [] }
+          ] }]
+        )
+        stub_metadata_fetch(meta)
+
+        error = assert_raises(Rdkafka::RdkafkaError) do
+          described_class.new(native_kafka, topic_name, 10, allow_leaderless: true)
+        end
+
+        assert_equal(:leader_not_available, error.code)
+        assert_equal(Rdkafka::Defaults::METADATA_MAX_RETRIES + 1, @fetches)
+      end
+
+      it "raises a topic-level error that is not leader_not_available with the flag on" do
+        meta, _keep = build_metadata(
+          [{ name: topic_name, error: error_code_topic_authorization_failed, partitions: [] }]
+        )
+        stub_metadata_fetch(meta)
+
+        error = assert_raises(Rdkafka::RdkafkaError) do
+          described_class.new(native_kafka, topic_name, 10, allow_leaderless: true)
+        end
+
+        assert_equal(:topic_authorization_failed, error.code)
+        assert_equal(1, @fetches)
+      end
+
+      it "still retries a request-level timed_out with the flag on" do
+        calls = 0
+        Rdkafka::Bindings.stubs(:rd_kafka_metadata).with { calls += 1 }
+          .returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__TIMED_OUT)
+
+        error = assert_raises(Rdkafka::RdkafkaError) do
+          described_class.new(native_kafka, topic_name, 10, allow_leaderless: true)
+        end
+
+        assert_equal(:timed_out, error.code)
+        assert_equal(Rdkafka::Defaults::METADATA_MAX_RETRIES + 1, calls)
+      end
+
+      it "returns all topics with the leaderless partition tolerated for the full cluster" do
+        meta, _keep = build_metadata([
+          { name: "healthy-a", partitions: [{ id: 0, leader: 1, replicas: [1], isrs: [1] }] },
+          { name: "mixed", partitions: [
+            { id: 0, leader: 1, replicas: [1], isrs: [1] },
+            { id: 1, error: leaderless_code, leader: -1, replicas: [2], isrs: [] }
+          ] },
+          { name: "healthy-b", partitions: [{ id: 0, leader: 1, replicas: [1], isrs: [1] }] }
+        ])
+        stub_metadata_fetch(meta)
+
+        result = described_class.new(native_kafka, nil, 10, allow_leaderless: true)
+
+        assert_equal(1, @fetches)
+        assert_equal(%w[healthy-a mixed healthy-b], result.topics.map { |t| t[:topic_name] })
+        assert_equal([1], result.topics[0][:partitions].map { |p| p[:leader] })
+        assert_equal([1, -1], result.topics[1][:partitions].map { |p| p[:leader] })
+        assert_equal([1], result.topics[2][:partitions].map { |p| p[:leader] })
+      end
+
+      it "raises for the full cluster when the flag is off" do
+        meta, _keep = build_metadata([
+          { name: "healthy-a", partitions: [{ id: 0, leader: 1, replicas: [1], isrs: [1] }] },
+          { name: "mixed", partitions: [{ id: 1, error: leaderless_code, leader: -1, replicas: [2], isrs: [] }] }
+        ])
+        stub_metadata_fetch(meta)
+
+        error = assert_raises(Rdkafka::RdkafkaError) { described_class.new(native_kafka, nil, 10) }
+
+        assert_equal(:leader_not_available, error.code)
+      end
+    end
   end
 end
