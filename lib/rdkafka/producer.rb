@@ -906,6 +906,10 @@ module Rdkafka
           )
         end
       end
+    rescue TopicHandleCreationError
+      # librdkafka rejects the name, so there is no config to keep and the lookup raises its own
+      # `:topic_exception`
+      nil
     end
 
     # Publishes a topic handle and its config. Callers hold @topics_mutex. Both maps are
