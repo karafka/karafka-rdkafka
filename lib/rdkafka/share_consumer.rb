@@ -19,9 +19,23 @@ module Rdkafka
   #   and it is not recommended for production use.
   #
   # @note The share consumer handle is **not thread-safe by design** (matching KIP-932): use one
-  #   share consumer per thread. librdkafka rejects a call such as {#poll} or {#subscription} with
-  #   an `RdkafkaError` with code `conflict` only while another thread is inside such a call;
-  #   {#events_poll} and {#events_poll_nb} are never rejected. This class is deliberately not built
+  #   share consumer per thread. librdkafka gates the handle on the calling thread for the duration
+  #   of a call such as {#poll} or {#subscription} and rejects a call from another thread with an
+  #   `RdkafkaError` with code `conflict`; {#events_poll} and {#events_poll_nb} are never rejected.
+  #   The gate is keyed by the native thread id and released when the call returns. On MRI an
+  #   asynchronous interrupt (`Thread#kill`, `Thread#raise`, `Timeout`) is delivered only at a Ruby
+  #   interrupt point, so during a call it lands while librdkafka serves one of the Ruby callbacks
+  #   scheduled inside it, or - if the call serves no callback after the interrupt - only after
+  #   the call has returned. A `Thread#kill` that lands while a callback is being served - at its
+  #   boundary or inside its body, where `ensure` blocks still run - cannot be caught by any
+  #   rescue: it unwinds the native call before the gate is released, stranding it on the killed
+  #   thread's id. A later call from another thread, including {#close}, then raises `conflict`
+  #   unless the OS happens to reuse that id, and a normal process exit then fails. Nothing is
+  #   stranded when the call serves no callback after the interrupt: the kill is then delivered
+  #   only after the call has returned and released the gate. `Thread#raise` and `Timeout` never
+  #   strand the gate: delivered inside a served callback they are absorbed by FFI and the call
+  #   completes as if uninterrupted (the raised error itself can be lost); delivered after the
+  #   call has returned they propagate to the caller as usual. This class is deliberately not built
   #   on {NativeKafka}: there is no background polling thread (statistics, error and log callbacks
   #   are all serviced from within {#poll}, or from {#events_poll} when the caller is not polling
   #   for records) and the native handle must never be used from a polling thread, so only the
@@ -610,8 +624,10 @@ module Rdkafka
     # @return [nil]
     # @raise [RdkafkaError] When closing or destroying reported an error. librdkafka leaves the
     #   instance intact in that case, so the consumer keeps its native handle and `close` can be
-    #   retried (for example after returning from the acknowledgement commit callback, from
-    #   within which closing is rejected).
+    #   retried.
+    # @note Do not call it from one of this consumer's own callbacks (statistics, error, OAuthBearer
+    #   token refresh or acknowledgement commit): they run inside one of its calls, which close
+    #   waits for, so it never returns. Close the consumer after the callback has returned.
     def close
       return if closed?
 
@@ -643,12 +659,7 @@ module Rdkafka
       # calls out.
       @operations_done.wait(@access_mutex) until @operations_in_progress.zero?
 
-      wait_for_owner_operations(
-        @access_mutex,
-        @operations_done,
-        "close the share consumer",
-        block_in_own_operation: true
-      )
+      wait_for_owner_operations(@access_mutex, @operations_done, "close the share consumer")
 
       native = @state.native
 
@@ -689,9 +700,10 @@ module Rdkafka
     # the couple of bytecodes between the increment and the `ensure` being established. It is
     # deliberately left as a count that is too high rather than one that is too low - closing then
     # waits and reports it, whereas a count that is too low would let the handle be destroyed under
-    # a live native call. A count left behind by a thread that has since died is dropped, so a
-    # `Thread#kill` during `poll` still lets {#close} return. Rubies without a GVL keep the full
-    # protocol, where the deferral is what makes a killed thread's decrement run at all.
+    # a live native call. A count left behind by a thread that has since died is dropped, so it
+    # cannot make {#close} wait forever; {#close} can still raise `conflict` (see the class note).
+    # Rubies without a GVL keep the full protocol, where the deferral is what makes a killed
+    # thread's decrement run at all.
     #
     # Ownership is per thread, so every fiber of the owner thread shares the fast path. That is
     # safe because the counter, not the identity check, is what holds {#close} off, and each fiber
@@ -761,32 +773,34 @@ module Rdkafka
 
         yield(native)
       ensure
-        # Deferred from the first step of the `ensure`: an interrupt delivered before the decrement
-        # would skip it and leave `#close` waiting forever. Inline, not in `#release_operation`: an
-        # extra method call costs every call
+        # Not under `Thread.handle_interrupt`: on every call from a non-owner thread the mask costs
+        # more than the rest of the release. An interrupt delivered before the release completes
+        # skips it, and the inner `ensure` then finishes it under the mask in
+        # `#release_operation`. The decrement and `counted` are written in one statement, with
+        # nothing that can be interrupted between the two writes, so an interrupt either leaves
+        # both for `#release_operation` or neither: the counter is never decremented twice.
+        # Inline, not in `#release_operation`: an extra method call costs every call
         begin
-          Thread.handle_interrupt(DEFER_INTERRUPTS) do
-            if counted
-              # Not `lock` / `unlock`: a signal trap handler still runs (and can raise) under the mask
-              @access_mutex.synchronize do
-                @operations_in_progress -= 1
-                counted = false
-                @operations_done.broadcast if @closing && @operations_in_progress.zero?
-              end
+          if counted
+            # Not `lock` / `unlock`: a raise would leave the lock held
+            @access_mutex.synchronize do
+              @operations_in_progress, counted = @operations_in_progress - 1, false
+              @operations_done.broadcast if @closing && @operations_in_progress.zero?
             end
-
-            released = true
           end
+
+          released = true
         ensure
           release_operation(counted) unless released
         end
       end
     end
 
-    # Finishes the release of `#with_native` when a signal trap handler raised during it
+    # Finishes the release of `#with_native` when an interrupt (`Thread#raise`, `Thread#kill`,
+    # `Timeout` or a raising signal trap handler) cut it short
     #
-    # A trap handler still runs (and can raise) under the mask, so the `ensure` calls this method
-    # again until the release is done, then the error propagates.
+    # Runs under the interrupt mask. A trap handler still runs (and can raise) under the mask, so
+    # the `ensure` calls this method again until the release is done, then the error propagates.
     #
     # @param counted [Boolean] whether the counter still has to be decremented
     def release_operation(counted)
@@ -796,8 +810,7 @@ module Rdkafka
         # Not `lock` / `unlock`: a raise in a trap handler would leave the lock held
         @access_mutex.synchronize do
           if counted
-            @operations_in_progress -= 1
-            counted = false
+            @operations_in_progress, counted = @operations_in_progress - 1, false
           end
 
           @operations_done.broadcast if @closing && @operations_in_progress.zero?

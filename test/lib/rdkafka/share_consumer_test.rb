@@ -299,21 +299,43 @@ describe Rdkafka::ShareConsumer do
       share_consumer # force creation in the parent so the child inherits a live, open handle
 
       pid = fork do
-        # In the child the inherited handle belongs to another process. Exit 0 only when it reports
-        # closed, its #close is a no-op leaving it closed, and a handle-touching call is rejected
-        # (rather than dereferencing the inherited handle).
-        inherited_reports_closed = share_consumer.closed?
-        share_consumer.close
-        rejected = begin
-          share_consumer.poll(0)
-          false
-        rescue Rdkafka::ClosedConsumerError
-          true
+        ok = false
+        begin
+          # In the child the inherited handle belongs to another process. Exit 0 only when it reports
+          # closed, its #close is a no-op leaving it closed, and a handle-touching call is rejected
+          # (rather than dereferencing the inherited handle).
+          inherited_reports_closed = share_consumer.closed?
+          share_consumer.close
+          rejected = begin
+            share_consumer.poll(0)
+            false
+          rescue Rdkafka::ClosedConsumerError
+            true
+          end
+          ok = inherited_reports_closed && share_consumer.closed? && rejected
+        rescue Exception => e
+          # caught here to set the exit code, so print it: Ruby does not print a caught exception
+          $stderr.puts(e.full_message)
+        ensure
+          # exit, not exit!: the inherited handle's finalizer must run - it is the guard this test
+          # checks. Minitest's at_exit hook returns at once in a forked child, so this is no rerun
+          exit(ok ? 0 : 1)
         end
-        exit((inherited_reports_closed && share_consumer.closed? && rejected) ? 0 : 1)
       end
 
-      _, status = Process.wait2(pid)
+      begin
+        _, status = Process.waitpid2(pid)
+      ensure
+        # A hung child must not outlive the test: kill and reap it unless already reaped
+        if status.nil?
+          begin
+            Process.kill(:KILL, pid)
+            Process.waitpid(pid)
+          rescue Errno::ESRCH
+            # the timeout landed after waitpid2 reaped the child but before status was set
+          end
+        end
+      end
 
       # A SIGSEGV here would mean the guard let the child destroy the handle
       assert_same(false, status.signaled?)
@@ -750,7 +772,7 @@ describe Rdkafka::ShareConsumer do
       it "lets close finish" do
         parked = park_worker_at_line(
           described_class.instance_method(:with_native),
-          "Thread.handle_interrupt(DEFER_INTERRUPTS) do"
+          "if counted"
         ) { share_consumer.subscription }
         parked.thread.raise("interrupted")
         finish_parked_worker(parked)
@@ -767,6 +789,50 @@ describe Rdkafka::ShareConsumer do
 
         assert_close_finishes(share_consumer)
       end
+    end
+  end
+
+  # Real threads and no TracePoint, so this also runs on JRuby, which cannot stop a blocking native
+  # call and delivers the kill only after the call returns
+  describe "#with_native when the calling thread is killed in a blocking native call" do
+    let(:entered) { Queue.new }
+    let(:libc) do
+      Module.new do
+        extend FFI::Library
+
+        ffi_lib FFI::Library::LIBC
+        attach_function :sleep, [:uint], :uint, blocking: true
+      end
+    end
+
+    before do
+      # `let` is not thread-safe: build these before the workers share them
+      share_consumer
+      entered
+      libc
+
+      # Park each worker inside the native call `#subscription` makes, so the kill lands there
+      Rdkafka::Bindings.stubs(:rd_kafka_share_subscription).with do |*|
+        entered << true
+        # long enough that entering all workers plus the wait below stays inside the call on a slow runner
+        libc.sleep(3)
+        true
+      end.returns(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE)
+    end
+
+    it "lets close finish" do
+      workers = Array.new(20) { Thread.new { share_consumer.subscription } }
+
+      workers.size.times { assert_same(true, entered.pop(timeout: 5)) }
+      # `entered` is filled just before the blocking call starts
+      sleep(0.1)
+
+      workers.each(&:kill)
+      workers.each(&:join)
+      # A killed thread has no value; a worker that finished the call raises instead
+      assert_equal([nil] * 20, workers.map(&:value))
+
+      assert_close_finishes(share_consumer)
     end
   end
 
@@ -793,12 +859,24 @@ describe Rdkafka::ShareConsumer do
       @owner&.join
     end
 
-    context "when it raises before the interrupt mask of the release" do
+    context "when it raises at the first step of the release" do
       it "lets close finish" do
-        method_trapped_at(Thread.singleton_class, :handle_interrupt, :call, [1]) do
+        lines_trapped(described_class.instance_method(:with_native), ["if counted", 0]) do
           share_consumer.subscription
         end
 
+        assert_close_finishes(share_consumer)
+      end
+    end
+
+    # With `c_return` traced, MRI computes the decrement in a real `Integer#-` call, so an
+    # interrupt can land after it returns and before the counter is written. The release has to
+    # run again, exactly once.
+    context "when it raises as the decrement is computed" do
+      it "releases the call once" do
+        method_trapped_at(Integer, :-, :return, [1]) { share_consumer.subscription }
+
+        assert_equal(0, share_consumer.instance_variable_get(:@operations_in_progress))
         assert_close_finishes(share_consumer)
       end
     end
@@ -850,7 +928,7 @@ describe Rdkafka::ShareConsumer do
       it "lets close finish" do
         lines_trapped(
           described_class.instance_method(:with_native),
-          ["@operations_in_progress -= 1", 0],
+          ["@operations_in_progress, counted = @operations_in_progress - 1, false", 0],
           ["released = true", 1]
         ) { share_consumer.subscription }
 
@@ -923,6 +1001,18 @@ describe Rdkafka::ShareConsumer do
         assert_same(Thread.current, consumer.instance_variable_get(:@owner))
         assert_equal(0, consumer.instance_variable_get(:@owner_operations))
         assert_equal(0, consumer.instance_variable_get(:@operations_in_progress))
+      end
+
+      it "releases the call on that thread without the interrupt mask" do
+        consumer = share_consumer
+        consumer.subscription
+        Thread.expects(:handle_interrupt).never
+
+        Thread.new { consumer.subscription }.join
+
+        assert_equal(0, consumer.instance_variable_get(:@operations_in_progress))
+      ensure
+        Thread.unstub(:handle_interrupt)
       end
     end
 

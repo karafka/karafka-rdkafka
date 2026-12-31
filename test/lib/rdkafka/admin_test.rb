@@ -1242,14 +1242,14 @@ describe Rdkafka::Admin do
         create_acl_handle = admin.create_acl(resource_type: resource_type, resource_name: non_existing_resource_name, resource_pattern_type: resource_pattern_type, principal: principal, host: host, operation: operation, permission_type: permission_type)
         create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, create_acl_report.rdkafka_response)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
         assert_equal("", create_acl_report.rdkafka_response_string)
 
         # delete the acl that was created for a non existing topic"
         delete_acl_handle = admin.delete_acl(resource_type: resource_type, resource_name: non_existing_resource_name, resource_pattern_type: resource_pattern_type, principal: principal, host: host, operation: operation, permission_type: permission_type)
         delete_acl_report = delete_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, delete_acl_handle[:response])
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, delete_acl_handle[:response])
         assert_equal(1, delete_acl_report.deleted_acls.size)
       end
 
@@ -1257,7 +1257,7 @@ describe Rdkafka::Admin do
         create_acl_handle = admin.create_acl(resource_type: resource_type, resource_name: resource_name, resource_pattern_type: resource_pattern_type, principal: principal, host: host, operation: operation, permission_type: permission_type)
         create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, create_acl_report.rdkafka_response)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
         assert_equal("", create_acl_report.rdkafka_response_string)
       end
     end
@@ -1267,7 +1267,7 @@ describe Rdkafka::Admin do
         describe_acl_handle = admin.describe_acl(resource_type: resource_type, resource_name: non_existing_resource_name, resource_pattern_type: resource_pattern_type, principal: principal, host: host, operation: operation, permission_type: permission_type)
         describe_acl_report = describe_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, describe_acl_handle[:response])
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, describe_acl_handle[:response])
         assert_equal(0, describe_acl_report.acls.size)
       end
 
@@ -1279,7 +1279,7 @@ describe Rdkafka::Admin do
           create_acl_handle = admin.create_acl(resource_type: resource_type, resource_name: acl_name, resource_pattern_type: resource_pattern_type, principal: principal, host: host, operation: operation, permission_type: permission_type)
           create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-          assert_equal(0, create_acl_report.rdkafka_response)
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
           assert_equal("", create_acl_report.rdkafka_response_string)
         end
 
@@ -1317,7 +1317,7 @@ describe Rdkafka::Admin do
         delete_acl_handle = admin.delete_acl(resource_type: resource_type, resource_name: non_existing_resource_name, resource_pattern_type: resource_pattern_type, principal: principal, host: host, operation: operation, permission_type: permission_type)
         delete_acl_report = delete_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, delete_acl_handle[:response])
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, delete_acl_handle[:response])
         assert_equal(0, delete_acl_report.deleted_acls.size)
       end
 
@@ -1338,20 +1338,20 @@ describe Rdkafka::Admin do
         create_acl_handle = admin.create_acl(resource_type: resource_type, resource_name: resource_name_1, resource_pattern_type: resource_pattern_type, principal: principal, host: host, operation: operation, permission_type: permission_type)
         create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, create_acl_report.rdkafka_response)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
         assert_equal("", create_acl_report.rdkafka_response_string)
 
         create_acl_handle = admin.create_acl(resource_type: resource_type, resource_name: resource_name_2, resource_pattern_type: resource_pattern_type, principal: principal, host: host, operation: operation, permission_type: permission_type)
         create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, create_acl_report.rdkafka_response)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
         assert_equal("", create_acl_report.rdkafka_response_string)
 
         # delete_acl - resource_name nil - to delete all acls with any resource name and matching all other filters.
         delete_acl_handle = admin.delete_acl(resource_type: resource_type, resource_name: nil, resource_pattern_type: resource_pattern_type, principal: principal, host: host, operation: operation, permission_type: permission_type)
         delete_acl_report = delete_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, delete_acl_handle[:response])
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, delete_acl_handle[:response])
         assert_equal(2, delete_acl_report.deleted_acls.length)
       end
     end
@@ -1401,7 +1401,7 @@ describe Rdkafka::Admin do
         )
         create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, create_acl_report.rdkafka_response)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
         assert_equal("", create_acl_report.rdkafka_response_string)
       end
 
@@ -1418,7 +1418,7 @@ describe Rdkafka::Admin do
         )
         create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, create_acl_report.rdkafka_response)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
         assert_equal("", create_acl_report.rdkafka_response_string)
 
         # Clean up the ACL that was created for the non-existing transactional_id
@@ -1433,7 +1433,7 @@ describe Rdkafka::Admin do
         )
         delete_acl_report = delete_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, delete_acl_handle[:response])
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, delete_acl_handle[:response])
         assert_equal(1, delete_acl_report.deleted_acls.size)
       end
     end
@@ -1451,7 +1451,7 @@ describe Rdkafka::Admin do
         )
         describe_acl_report = describe_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, describe_acl_handle[:response])
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, describe_acl_handle[:response])
         assert_equal(0, describe_acl_report.acls.size)
       end
 
@@ -1471,7 +1471,7 @@ describe Rdkafka::Admin do
           )
           create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-          assert_equal(0, create_acl_report.rdkafka_response)
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
           assert_equal("", create_acl_report.rdkafka_response_string)
         end
 
@@ -1531,7 +1531,7 @@ describe Rdkafka::Admin do
         )
         delete_acl_report = delete_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, delete_acl_handle[:response])
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, delete_acl_handle[:response])
         assert_equal(0, delete_acl_report.deleted_acls.size)
       end
 
@@ -1548,7 +1548,7 @@ describe Rdkafka::Admin do
         )
         create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, create_acl_report.rdkafka_response)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
         assert_equal("", create_acl_report.rdkafka_response_string)
 
         # Create second ACL
@@ -1563,7 +1563,7 @@ describe Rdkafka::Admin do
         )
         create_acl_report = create_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, create_acl_report.rdkafka_response)
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, create_acl_report.rdkafka_response)
         assert_equal("", create_acl_report.rdkafka_response_string)
 
         # Delete ACLs - resource_name nil to delete all ACLs with any resource name and matching all other filters
@@ -1578,7 +1578,7 @@ describe Rdkafka::Admin do
         )
         delete_acl_report = delete_acl_handle.wait(max_wait_timeout_ms: 15_000)
 
-        assert_equal(0, delete_acl_handle[:response])
+        assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, delete_acl_handle[:response])
         assert_equal(2, delete_acl_report.deleted_acls.length)
       end
     end
@@ -2188,7 +2188,7 @@ describe Rdkafka::Admin do
 
       refute_nil(partition)
       assert_equal(3, partition.offset)
-      assert_equal(0, partition.err)
+      assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, partition.err)
 
       low, high = consumer.query_watermark_offsets(topic_name, 0)
 
@@ -2408,7 +2408,7 @@ describe Rdkafka::Admin do
             principal_name: "kafka-cluster"
           )
 
-          assert_equal(0, response)
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, response)
         end
       end
 
@@ -2423,7 +2423,7 @@ describe Rdkafka::Admin do
             }
           )
 
-          assert_equal(0, response)
+          assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR, response)
         end
       end
     end
@@ -2589,12 +2589,36 @@ describe Rdkafka::Admin do
       it "expect to be able to create topics and run other admin operations without hanging" do
         # If the FFI issue is not mitigated, this will hang forever
         pid = fork do
-          admin
-            .create_topic(topic_name, topic_partition_count, topic_replication_factor)
-            .wait
+          ok = false
+          begin
+            admin
+              .create_topic(topic_name, topic_partition_count, topic_replication_factor)
+              .wait
+            ok = true
+          rescue Exception => e
+            # exit! ends the process before Ruby prints the exception: show it here
+            $stderr.puts(e.full_message)
+          ensure
+            # Never run the parent's Minitest at_exit hooks in the child, whatever happened
+            exit!(ok ? 0 : 1)
+          end
         end
 
-        Process.wait(pid)
+        begin
+          _, status = Process.waitpid2(pid)
+        ensure
+          # A hung child must not outlive the test: kill and reap it unless already reaped
+          if status.nil?
+            begin
+              Process.kill(:KILL, pid)
+              Process.waitpid(pid)
+            rescue Errno::ESRCH
+              # the timeout landed after waitpid2 reaped the child but before status was set
+            end
+          end
+        end
+
+        assert_predicate(status, :success?)
       end
     end
   end

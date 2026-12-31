@@ -9,7 +9,7 @@ describe Rdkafka::AbstractHandle do
     end
   end
 
-  let(:response) { 0 }
+  let(:response) { Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR }
   let(:result) { -1 }
 
   context "A subclass that does not implement the required methods" do

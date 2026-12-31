@@ -2,6 +2,12 @@
 
 ## 0.32.5 (Unreleased)
 - [Fix] Raise before changing anything when `close` is called where it can never finish, from inside `NativeKafka#synchronize` or from a callback on the polling thread (e.g. closing a producer in its delivery callback). It used to raise only after marking the handle closed and stopping the polling thread, so no later `close` ever destroyed it. `Producer#close`, `Consumer#close` and `Admin#close` also remove their GC finalizer only once the handle is closed, so a close that raises leaves the finalizer to destroy the handle. A GC finalizer that runs where `close` cannot finish (an admin's on its polling thread) hands the close to a new thread instead of raising.
+- [Enhancement] Remove most of the per-call cost `0.32.1` added to calls from a thread other than the client's owner (e.g. offsets stored from a worker thread), for both `NativeKafka` and `ShareConsumer`.
+- [Enhancement] Bump the bundled MIT Kerberos (krb5) to `1.22.5` for security fixes. Ported from rdkafka-ruby (#1167).
+- [Enhancement] Lower the CPU cost of `Producer#produce` for messages with up to 64 KB of payload, key and headers (about 30% less process CPU per small message), with 6 fewer allocations per message.
+- [Change] Requiring the gem no longer loads the `objspace` standard library. Code that uses its methods (such as `ObjectSpace.memsize_of`) must now require it itself.
+- [Maintenance] `ShareConsumer#close` called from one of the consumer's own callbacks can hang forever. It may now log that it is waiting for the consumer's in-flight calls. Do not close a share consumer from its own callbacks.
+- [Patch] Keep clients connected when the cluster answers a metadata request with no brokers, instead of dropping all their known brokers, sometimes until a restart. `#metadata`, `Admin#describe_topics` and `Admin#describe_cluster` then raise `Rdkafka::RdkafkaError` with code `:partial`.
 
 ## 0.32.4 (2026-12-15)
 - **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
@@ -26,7 +32,6 @@
 - [Fix] Fail admin operations whose request is in flight at `Admin#close` (e.g. `alter_consumer_group_offsets`) with `destroy`, instead of leaving `wait` on their handles blocked until its timeout. Ported from rdkafka-ruby (#1126).
 - [Fix] Send LeaveGroup when a cooperative consumer (classic protocol, `cooperative-sticky`) is closed while it still commits the offsets of the partitions it revokes, instead of leaving the coordinator to evict it after `session.timeout.ms`, by patching the bundled librdkafka.
 - [Fix] Keep duplicate broker names in statistics from crashing the client, and log an exception raised from the statistics callback instead of killing the producer polling thread or raising it from the consumer poll methods.
-- [Maintenance] Time out each integration spec in the complementary CI workflows after 5 minutes, so one hanging spec (e.g. `share_consumer_implicit_ack_spec.rb` on JRuby) fails fast instead of using up the whole job.
 
 ## 0.32.2 (2026-11-18)
 - [Maintenance] Release the code of 0.32.1 again, with Sigstore attestations. 0.32.1 was published without them: signing failed in the release workflows (the signer does not work with json 3.x, the default of Ruby 4.0) and the attestation patch then pushed the gems unsigned. There are no code changes; use 0.32.2 rather than 0.32.1 for the attested gems.
