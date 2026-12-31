@@ -24,13 +24,11 @@ TOPIC = "admin-partition-list-leak-#{SecureRandom.hex(6)}"
 LIST_NEW = :rd_kafka_topic_partition_list_new
 LIST_DESTROY = :rd_kafka_topic_partition_list_destroy
 
-# 2**70 does not fit any native integer: JRuby truncates a smaller out of range partition instead of
-# raising
 REJECTED = {
   "a Symbol topic" => [TypeError, { TOPIC => [{ partition: 0, offset: 0 }], :events => [{ partition: 1, offset: 0 }] }],
   "a topic with a NUL byte" => [ArgumentError, { TOPIC => [{ partition: 0, offset: 0 }], "eve\0nts" => [{ partition: 1, offset: 0 }] }],
   "a nil partition" => [TypeError, { TOPIC => [{ partition: 0, offset: 0 }, { partition: nil, offset: 0 }] }],
-  "a too large partition" => [RangeError, { TOPIC => [{ partition: 0, offset: 0 }, { partition: 2**70, offset: 0 }] }],
+  "a too large partition" => [RangeError, { TOPIC => [{ partition: 0, offset: 0 }, { partition: 2**33, offset: 0 }] }],
   "a too large offset" => [RangeError, { TOPIC => [{ partition: 0, offset: 0 }, { partition: 1, offset: 2**70 }] }]
 }.freeze
 ACCEPTED = { TOPIC => [{ partition: 0, offset: 0 }, { partition: 1, offset: 0 }] }.freeze

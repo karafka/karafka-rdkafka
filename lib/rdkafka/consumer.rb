@@ -357,6 +357,7 @@ module Rdkafka
     # @param list [TopicPartitionList] The topic with partitions to pause
     # @return [nil]
     # @raise [RdkafkaTopicPartitionListError] When pausing subscription fails.
+    # @raise [RangeError] When a partition does not fit in a 32-bit integer
     def pause(list)
       closed_consumer_check(__method__)
 
@@ -385,6 +386,7 @@ module Rdkafka
     # @param list [TopicPartitionList] The topic with partitions to pause
     # @return [nil]
     # @raise [RdkafkaError] When resume subscription fails.
+    # @raise [RangeError] When a partition does not fit in a 32-bit integer
     def resume(list)
       closed_consumer_check(__method__)
 
@@ -432,6 +434,7 @@ module Rdkafka
     #
     # @param list [TopicPartitionList] The topic with partitions to assign
     # @raise [RdkafkaError] When assigning fails
+    # @raise [RangeError] When a partition does not fit in a 32-bit integer
     def assign(list)
       closed_consumer_check(__method__)
 
@@ -495,6 +498,7 @@ module Rdkafka
     # @param timeout_ms [Integer] The timeout for fetching this information.
     # @return [TopicPartitionList]
     # @raise [RdkafkaError] When getting the committed positions fails.
+    # @raise [RangeError] When a partition does not fit in a 32-bit integer
     def committed(list = nil, timeout_ms = Defaults::CONSUMER_COMMITTED_TIMEOUT_MS)
       closed_consumer_check(__method__)
 
@@ -528,6 +532,7 @@ module Rdkafka
     # @return [TopicPartitionList]
     #
     # @raise [RdkafkaError] When getting the positions fails.
+    # @raise [RangeError] When a partition does not fit in a 32-bit integer
     def position(list = nil)
       closed_consumer_check(__method__)
 
@@ -556,6 +561,7 @@ module Rdkafka
     # @param timeout_ms [Integer] The timeout for querying the broker
     # @return [Integer] The low and high watermark
     # @raise [RdkafkaError] When querying the broker fails.
+    # @raise [RangeError] When the partition does not fit in a 32-bit integer
     def query_watermark_offsets(topic_name, partition, timeout_ms = Defaults::CONSUMER_QUERY_WATERMARK_TIMEOUT_MS)
       closed_consumer_check(__method__)
 
@@ -596,6 +602,7 @@ module Rdkafka
     #   per partition
     # @raise [ClosedConsumerError] when the consumer is closed
     # @raise [RdkafkaError] When querying the broker fails.
+    # @raise [RangeError] When a partition does not fit in a 32-bit integer
     def lag(topic_partition_list, watermark_timeout_ms = Defaults::CONSUMER_LAG_TIMEOUT_MS)
       closed_consumer_check(__method__)
 
@@ -679,6 +686,7 @@ module Rdkafka
     # @param metadata [String, nil] commit metadata string to store alongside the offset
     # @return [nil]
     # @raise [RdkafkaError] When storing the offset fails
+    # @raise [RangeError] When the partition does not fit in a 32-bit integer
     def store_offset(message, metadata = nil)
       closed_consumer_check(__method__)
 
@@ -726,6 +734,7 @@ module Rdkafka
     # @param message [Rdkafka::Consumer::Message] The message to which to seek
     # @return [nil]
     # @raise [RdkafkaError] When seeking fails
+    # @raise [RangeError] When the partition does not fit in a 32-bit integer
     def seek(message)
       seek_by(message.topic, message.partition, message.offset)
     end
@@ -738,6 +747,7 @@ module Rdkafka
     # @param offset [Integer] The partition offset to seek
     # @return [nil]
     # @raise [RdkafkaError] When seeking fails
+    # @raise [RangeError] When the partition does not fit in a 32-bit integer
     def seek_by(topic_name, partition, offset)
       closed_consumer_check(__method__)
 
@@ -779,6 +789,7 @@ module Rdkafka
     # @param timeout_ms [Integer] timeout in milliseconds for the operation
     # @return [TopicPartitionList]
     # @raise [RdKafkaError] When the OffsetForTimes lookup fails
+    # @raise [RangeError] When a partition does not fit in a 32-bit integer
     def offsets_for_times(list, timeout_ms = Defaults::CONSUMER_OFFSETS_FOR_TIMES_TIMEOUT_MS)
       closed_consumer_check(__method__)
 
@@ -815,6 +826,7 @@ module Rdkafka
     # @param async [Boolean] Whether to commit async or wait for the commit to finish
     # @return [nil]
     # @raise [RdkafkaError] When committing fails
+    # @raise [RangeError] When a partition does not fit in a 32-bit integer
     def commit(list = nil, async = false)
       closed_consumer_check(__method__)
 
