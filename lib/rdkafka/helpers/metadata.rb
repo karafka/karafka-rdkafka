@@ -20,6 +20,22 @@ module Rdkafka
       #   leader. Topic-level errors and every other partition error still retry or raise as
       #   before. Off by default: existing callers expect a real broker id in +:leader+.
       # @return [Rdkafka::Metadata] requested metadata
+      #
+      # @example Topic with a leader for every partition
+      #   client.metadata("events").topics
+      #   # => [{ topic_name: "events", partition_count: 2, partitions: [
+      #   #        { partition_id: 0, leader: 1, replica_count: 1,
+      #   #          in_sync_replica_brokers: 1, replicas: [1], isrs: [1] },
+      #   #        { partition_id: 1, leader: 2, replica_count: 1,
+      #   #          in_sync_replica_brokers: 1, replicas: [2], isrs: [2] } ] }]
+      #
+      # @example Leaderless partition returned with leader: -1
+      #   client.metadata("events", allow_leaderless: true).topics
+      #   # => [{ topic_name: "events", partition_count: 2, partitions: [
+      #   #        { partition_id: 0, leader: 1, replica_count: 1,
+      #   #          in_sync_replica_brokers: 1, replicas: [1], isrs: [1] },
+      #   #        { partition_id: 1, leader: -1, replica_count: 1,
+      #   #          in_sync_replica_brokers: 0, replicas: [2], isrs: [] } ] }]
       def metadata(topic_name = nil, timeout_ms = Defaults::METADATA_TIMEOUT_MS, allow_leaderless: false)
         closed_check(__method__)
 
