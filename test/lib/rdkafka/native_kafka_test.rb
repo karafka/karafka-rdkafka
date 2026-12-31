@@ -310,7 +310,7 @@ describe Rdkafka::NativeKafka, "#with_inner from many threads" do
 
       Rdkafka::Bindings.singleton_class.prepend(
         Module.new do
-          define_method(:rd_kafka_producev) do |*args|
+          define_method(:rd_kafka_produceva) do |*args|
             if state[:active]
               queue << true
               sleep(0.5)

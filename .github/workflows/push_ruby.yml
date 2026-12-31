@@ -15,7 +15,7 @@ jobs:
     environment: deployment
 
     permissions:
-      contents: write
+      contents: read
       id-token: write
 
     steps:
@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           bundler-cache: false
 
@@ -40,4 +40,4 @@ jobs:
 
       # Unlike rubygems/release-gem, this action does not push when signing fails
       - name: Sign and push the gem (with Sigstore attestation)
-        uses: karafka/misc/.github/actions/gem-push@0fae3bd661f8f240f5b12039eb844ad52940a4fb
+        uses: karafka/misc/.github/actions/gem-push@6fed63d5eef92b832428e3ebcba0272421ce3ac9 # v1.0.0
