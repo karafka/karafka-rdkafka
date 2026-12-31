@@ -1,12 +1,26 @@
 # Rdkafka Changelog
 
-## 0.32.4 (Unreleased)
+## 0.32.5 (Unreleased)
+- [Enhancement] Remove most of the per-call cost `0.32.1` added to calls from a thread other than the client's owner (e.g. offsets stored from a worker thread), for both `NativeKafka` and `ShareConsumer`.
+- [Enhancement] Bump the bundled MIT Kerberos (krb5) to `1.22.5` for security fixes. Ported from rdkafka-ruby (#1167).
+- [Enhancement] Lower the CPU cost of `Producer#produce` for messages with up to 64 KB of payload, key and headers (about 30% less process CPU per small message), with 6 fewer allocations per message.
+- [Change] Requiring the gem no longer loads the `objspace` standard library. Code that uses its methods (such as `ObjectSpace.memsize_of`) must now require it itself.
+- [Maintenance] `ShareConsumer#close` called from one of the consumer's own callbacks can hang forever. It may now log that it is waiting for the consumer's in-flight calls. Do not close a share consumer from its own callbacks.
+- [Patch] Keep clients connected when the cluster answers a metadata request with no brokers, instead of dropping all their known brokers, sometimes until a restart. `#metadata`, `Admin#describe_topics` and `Admin#describe_cluster` then raise `Rdkafka::RdkafkaError` with code `:partial`.
+
+## 0.32.4 (2026-12-15)
+- **[Feature]** Add `ShareConsumer#acknowledge_batch(messages, type = :accept)` to acknowledge a poll batch in one call, cheaper per record than `#acknowledge`. It stops at the first failed record and raises; earlier ones stay acknowledged. Acknowledge error entries from `#poll` on their own first.
+- [Enhancement] Bump the bundled OpenSSL to `3.5.10` (LTS) for its security fixes. Ported from rdkafka-ruby (#1141).
 - [Enhancement] Build the bundled zstd with `-O3` in the glibc precompiled gems for faster zstd compression and decompression. Ported from rdkafka-ruby (#1147).
-- [Maintenance] Run CI on Ruby `4.1.0-preview1`.
+- [Enhancement] Lower the per-message cost of consuming from a single thread, below its pre-`0.32.0` cost. Producers, admin and Rubies without a GVL are unchanged.
+- [Enhancement] Lower the per-call cost of a `ShareConsumer` used from a single thread, below its `0.32.3` cost. Calls from other threads and Rubies without a GVL keep the full locking.
+- [Enhancement] Add `validate_only:` to `Admin#incremental_alter_configs` so the broker checks a config change (value bounds included) without applying it. Defaults to `false`.
 - [Fix] Stop `close` from hanging when a callback on the polling thread (a delivery report, the oauthbearer token refresh) uses the client while `close` runs.
-- [Fix] Fail a `Consumer#list_offsets` whose request is in flight at `Consumer#close` with `destroy`, instead of leaving `wait` on its handle blocked until its timeout. Ported from rdkafka-ruby (#1144).
-- [Enhancement] Count operations of the thread that owns a native handle without the access mutex and without deferring interrupts, so consuming from a single thread no longer pays for `Thread.handle_interrupt` on every message. This takes the consume path below its pre-`0.32.0` cost. Handles with a background polling thread (producers and admin) and Rubies without a GVL are unchanged.
-- [Fix] Close a native handle that a GC finalizer has to release. A finalizer can run in a trap context, where no mutex can be taken, so `Consumer#close` from the finalizer raised `ThreadError` and left the handle running; a librdkafka instance still running when Ruby exits takes the process down with it. The handle is now destroyed without waiting when nothing is using it.
+- [Fix] Fail with `destroy` a `Consumer#list_offsets` whose request is in flight at `Consumer#close` or when the consumer is garbage collected, instead of leaving `wait` on its handle blocked until its timeout. Ported from rdkafka-ruby (#1144, #1158).
+- [Fix] Fail with `destroy` admin operations whose request is in flight when the admin is garbage collected (e.g. `alter_consumer_group_offsets`), instead of leaving `wait` on their handles blocked until its timeout. Ported from rdkafka-ruby (#1158).
+- [Fix] Release an idle consumer's native handle from its GC finalizer also in a trap context, instead of raising `ThreadError` and leaving librdkafka running, which takes the process down when Ruby exits.
+- [Fix] Report a failed consumer close to `Rdkafka::Config.error_callback` also when another thread closes the consumer at the same time, instead of only logging `ClosedInnerError`. Ported from rdkafka-ruby (#1111).
+- [Fix] Keep `ShareConsumer#close` from hanging forever after a thread using the share consumer was killed, or after an interrupted call or a raising signal `trap` handler, except on MRI for calls from its owner thread (the first to use it, or the next one after that thread died).
 
 ## 0.32.3 (2026-11-30)
 - **[Feature]** Add `#on_offsets_commit_succeeded(list)` to the offset commit listener, called only for a successful commit, and `#offsets_commit_succeeded_listened?` to skip it per commit. For `commit(nil)` the list has every assigned partition (nil offset where nothing was committed).

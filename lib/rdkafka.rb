@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "logger"
-require "objspace"
 require "ffi"
 require "json"
 
@@ -12,6 +11,7 @@ require "rdkafka/helpers/oauth"
 require "rdkafka/helpers/metadata"
 require "rdkafka/helpers/list_offsets"
 require "rdkafka/helpers/handle_tracking"
+require "rdkafka/helpers/owner_tracking"
 require "rdkafka/helpers/message_build_error"
 require "rdkafka/abstract_handle"
 require "rdkafka/admin"
@@ -89,6 +89,7 @@ require "rdkafka/share_consumer/message"
 require "rdkafka/metadata"
 require "rdkafka/native_kafka"
 require "rdkafka/producer/partition_count_cache"
+require "rdkafka/producer/message_buffer"
 require "rdkafka/producer"
 require "rdkafka/producer/delivery_handle"
 require "rdkafka/producer/delivery_report"

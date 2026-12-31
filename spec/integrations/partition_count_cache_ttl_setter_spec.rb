@@ -16,6 +16,7 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
@@ -28,6 +29,7 @@ config = Rdkafka::Config.new("bootstrap.servers": "localhost:9092")
 
 admin = config.admin
 admin.create_topic(TOPIC, 1, 1).wait
+WaitForTopic.wait_for_topic(admin, TOPIC, partitions: 1)
 
 producer = config.producer
 initial = producer.partition_count(TOPIC)

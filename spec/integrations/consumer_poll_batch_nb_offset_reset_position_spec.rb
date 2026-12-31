@@ -29,6 +29,8 @@ end
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
+require_relative "support/wait_for_topic"
 
 TOPIC = "it-consumer-poll-batch-nb-offset-reset-position-#{SecureRandom.uuid}"
 TIMEOUT = 30
@@ -47,13 +49,7 @@ end
 
 def create_topic_with_messages(admin, producer, count)
   admin.create_topic(TOPIC, 1, 1).wait(max_wait_timeout_ms: 15_000)
-
-  deadline = now + TIMEOUT
-  until topic_visible?(admin)
-    exit(1) if now > deadline
-
-    sleep(0.1)
-  end
+  WaitForTopic.wait_for_topic(admin, TOPIC, partitions: 1)
 
   count.times { |i| producer.produce(topic: TOPIC, payload: "payload #{i}", partition: 0) }
   producer.flush
@@ -62,7 +58,7 @@ end
 def wait_for_topic_deleted(admin)
   deadline = now + TIMEOUT
   while topic_visible?(admin)
-    exit(1) if now > deadline
+    assert(now <= deadline, "#{TOPIC} still visible in metadata #{TIMEOUT}s after delete_topic")
 
     sleep(0.1)
   end
@@ -97,8 +93,8 @@ begin
     last_offset = message.offset if message
   end
 
-  exit(1) unless last_offset == 299
-  exit(1) unless position(consumer) == 300
+  assert_equal(299, last_offset, "last offset polled from the first topic within #{TIMEOUT}s")
+  assert_equal(300, position(consumer), "position after the first topic")
 
   admin.delete_topic(TOPIC).wait(max_wait_timeout_ms: 15_000)
   wait_for_topic_deleted(admin)
@@ -113,8 +109,8 @@ begin
     end
   end
 
-  exit(1) unless last_offset == 49
-  exit(1) unless position(consumer) == 50
+  assert_equal(49, last_offset, "last offset batch polled from the recreated topic within #{TIMEOUT}s")
+  assert_equal(50, position(consumer), "position after the recreated topic")
 ensure
   consumer.close
 

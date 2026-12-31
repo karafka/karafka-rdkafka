@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 describe Rdkafka::Admin::DeleteTopicHandle do
-  let(:response) { 0 }
+  let(:response) { Rdkafka::Bindings::RD_KAFKA_RESP_ERR_NO_ERROR }
   let(:topic_name) { TestTopics.unique }
 
   let(:handle) do

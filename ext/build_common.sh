@@ -14,21 +14,21 @@ fi
 BUILD_COMMON_SOURCED=1
 
 # Version constants - update these to upgrade dependencies
-readonly OPENSSL_VERSION="3.5.9"
+readonly OPENSSL_VERSION="3.5.10"
 readonly CYRUS_SASL_VERSION="2.1.28"
 readonly ZLIB_VERSION="1.4"
 readonly ZSTD_VERSION="1.6.0"
-readonly KRB5_VERSION="1.22.3"
+readonly KRB5_VERSION="1.22.5"
 readonly LIBRDKAFKA_VERSION="2.16.0"
 
 # SHA256 checksums for supply chain security
 # Update these when upgrading versions
 declare -A CHECKSUMS=(
-    ["openssl-${OPENSSL_VERSION}.tar.gz"]="603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+    ["openssl-${OPENSSL_VERSION}.tar.gz"]="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
     ["cyrus-sasl-${CYRUS_SASL_VERSION}.tar.gz"]="7ccfc6abd01ed67c1a0924b353e526f1b766b21f42d4562ee635a8ebfc5bb38c"
     ["zlib-${ZLIB_VERSION}.tar.gz"]="02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
     ["zstd-${ZSTD_VERSION}.tar.gz"]="2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8"
-    ["krb5-${KRB5_VERSION}.tar.gz"]="fe90af8441ad9fa9b064b8e53077cefb782a96f8a68276b031dc54af1789ff0b"
+    ["krb5-${KRB5_VERSION}.tar.gz"]="b46a99a5e56ea8f027e9315dd0a149f37b72257d56c61d415d6293d43674f43d"
     ["librdkafka-${LIBRDKAFKA_VERSION}.tar.gz"]="e6b61de61d3282879a88e4ee3d9f634a8b05bf78a9198dfc25c4820c0c9ed231"
 )
 
@@ -326,17 +326,24 @@ check_common_dependencies() {
     log "✅ Common build tools found"
 }
 
-# Function to extract tarball if directory doesn't exist
+# Function to extract tarball into a fresh directory, replacing any existing one
 extract_if_needed() {
     local tarball="$1"
     local expected_dir="$2"
 
-    if [ ! -d "$expected_dir" ]; then
-        log "Extracting $(basename "$tarball")..."
-        tar xzf "$tarball"
-    else
-        log "Directory $expected_dir already exists, skipping extraction"
+    case "$expected_dir" in
+        ""|.|..|/*|*..*)
+            error "Refusing to replace directory '$expected_dir' when extracting $(basename "$tarball")"
+            ;;
+    esac
+
+    if [ -e "$expected_dir" ] || [ -L "$expected_dir" ]; then
+        log "Removing existing $expected_dir before extraction"
+        rm -rf -- "$expected_dir"
     fi
+
+    log "Extracting $(basename "$tarball")..."
+    tar xzf "$tarball"
 }
 
 # Download URLs for dependencies

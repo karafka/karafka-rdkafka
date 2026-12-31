@@ -22,6 +22,8 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
+require_relative "support/wait_for_topic"
 
 $stdout.sync = true
 
@@ -51,7 +53,7 @@ def wait_for_commit_result(consumer, listener)
   deadline = now + TIMEOUT
   consumer.poll(100) while listener.results.empty? && now < deadline
 
-  exit(1) if listener.results.empty?
+  assert(!listener.results.empty?, "no commit result reported within #{TIMEOUT}s")
 
   listener.results.pop
 end
@@ -60,15 +62,7 @@ admin = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).admin
 admin.create_topic(TOPIC, 1, 1).wait
 
 # The topic must be in the metadata before we produce to it
-deadline = now + TIMEOUT
-begin
-  admin.metadata(TOPIC)
-rescue Rdkafka::RdkafkaError
-  raise if now > deadline
-
-  sleep(0.1)
-  retry
-end
+WaitForTopic.wait_for_topic(admin, TOPIC, timeout: TIMEOUT)
 
 producer = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).producer
 producer.produce(topic: TOPIC, payload: "payload", partition: 0).wait
@@ -92,7 +86,7 @@ begin
   deadline = now + TIMEOUT
   message = consumer.poll(100) while message.nil? && now < deadline
 
-  exit(1) if message.nil?
+  assert(!message.nil?, "no message consumed from #{TOPIC} within #{TIMEOUT}s")
 
   consumer.store_offset(message)
   consumer.commit(nil, true)
@@ -100,7 +94,11 @@ begin
   error, list = wait_for_commit_result(consumer, listener)
   offsets = list.to_h.fetch(TOPIC, []).map(&:offset)
 
-  exit(1) unless error.nil? && offsets == [message.offset + 1]
+  assert(
+    error.nil? && offsets == [message.offset + 1],
+    "successful commit result: expected no error and offsets #{[message.offset + 1].inspect} " \
+    "(error: #{error&.code.inspect}, offsets: #{offsets.inspect})"
+  )
 
   # 2. A failed async commit
   missing = Rdkafka::Consumer::TopicPartitionList.new
@@ -110,7 +108,11 @@ begin
   error, list = wait_for_commit_result(consumer, listener)
   partition_errors = list.to_h.fetch(MISSING_TOPIC, []).map { |partition| Rdkafka::RdkafkaError.new(partition.err).code }
 
-  exit(1) unless error&.code == :unknown_topic_or_part && partition_errors == [:unknown_topic_or_part]
+  assert(
+    error&.code == :unknown_topic_or_part && partition_errors == [:unknown_topic_or_part],
+    "failed commit result: expected unknown_topic_or_part " \
+    "(error: #{error&.code.inspect}, partition errors: #{partition_errors.inspect})"
+  )
 ensure
   consumer.close
   producer.close

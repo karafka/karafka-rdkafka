@@ -15,6 +15,7 @@
 # - 1: an error was not raised, or the next call failed
 # - a crash (SIGSEGV): the patch is missing
 
+require_relative "support/assert"
 require_relative "support/mock_cluster"
 require "securerandom"
 
@@ -32,14 +33,14 @@ MockCluster.run do |cluster|
 
     begin
       admin.list_consumer_group_offsets(group_name).wait(max_wait_timeout_ms: 15_000)
-      exit(1)
+      assert(false, "list_consumer_group_offsets succeeded instead of raising #{name}")
     rescue Rdkafka::RdkafkaError => e
-      exit(1) unless e.code == name
+      assert_equal(name, e.code, "list_consumer_group_offsets error code (#{e.message})")
     end
 
     report = admin.list_consumer_group_offsets(group_name).wait(max_wait_timeout_ms: 15_000)
 
-    exit(1) unless report.partitions.empty?
+    assert(report.partitions.empty?, "call after #{name} listed partitions (got: #{report.partitions.inspect})")
   end
 ensure
   admin&.close

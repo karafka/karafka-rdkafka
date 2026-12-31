@@ -23,6 +23,8 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/assert"
+require_relative "support/wait_for_topic"
 
 BOOTSTRAP = "localhost:9092"
 TOPIC = "it-offset-commit-succeeded-listener-#{SecureRandom.uuid}"
@@ -64,17 +66,7 @@ end
 
 admin = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).admin
 admin.create_topic(TOPIC, 1, 1).wait
-
-# The topic must be in the metadata before we produce to it
-deadline = now + TIMEOUT
-begin
-  admin.metadata(TOPIC)
-rescue Rdkafka::RdkafkaError
-  raise if now > deadline
-
-  sleep(0.1)
-  retry
-end
+WaitForTopic.wait_for_topic(admin, TOPIC, partitions: 1)
 
 producer = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).producer
 producer.produce(topic: TOPIC, payload: "payload", partition: 0).wait
@@ -97,7 +89,7 @@ begin
   deadline = now + TIMEOUT
   message = consumer.poll(100) while message.nil? && now < deadline
 
-  exit(1) if message.nil?
+  assert(!message.nil?, "no message consumed from #{TOPIC} within #{TIMEOUT}s")
 
   # Assignment also converts a list, so count only from the commits on
   FromNativeTplCounter.count = 0
@@ -122,18 +114,18 @@ begin
   deadline = now + TIMEOUT
   consumer.poll(100) while listener.results.empty? && now < deadline
 
-  exit(1) if listener.results.empty?
+  assert(!listener.results.empty?, "no successful commit reported within #{TIMEOUT}s")
 
   list = listener.results.pop
   offsets = list.to_h.fetch(TOPIC, []).map(&:offset)
 
-  exit(1) unless offsets == [message.offset + 1]
+  assert_equal([message.offset + 1], offsets, "reported commit offsets of #{TOPIC} (list: #{list.to_h.inspect})")
 
   # Results are served in order, so the other commits were served before the successful one
-  exit(1) unless listener.results.empty?
+  assert(listener.results.empty?, "#{listener.results.size} more commit(s) reported than the successful one")
 
   # The list built for the reported success is the only conversion
-  exit(1) unless FromNativeTplCounter.count == 1
+  assert_equal(1, FromNativeTplCounter.count, "commit offset lists converted to Ruby")
 ensure
   consumer.close
   producer.close

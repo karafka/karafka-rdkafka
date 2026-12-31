@@ -7,7 +7,7 @@
 #
 # WHY COMPLEMENTARY TESTING FOR AARCH64:
 # - ARM64 precompiled binary testing is stable (rarely breaks from code changes)
-# - Edge Ruby versions (4.0-preview, JRuby) need testing but shouldn't block PRs
+# - Edge Ruby versions (4.1, JRuby) are tested here too and are blocking: any failure fails this workflow
 # - Integration specs test OS library compatibility, which changes with system updates
 # - ARM64 architecture has specific compilation and linking considerations
 # - These tests catch regressions from external changes (system libs, Ruby updates)
@@ -22,7 +22,7 @@
 # - Validates that removing build tools doesn't break precompiled usage
 #
 # EXTENDED COMPATIBILITY TESTING:
-# - Edge case Ruby versions: 4.0, JRuby-10.0 on ARM64
+# - Edge case Ruby versions: 4.1, JRuby-10.0 on ARM64
 # - Integration specs testing system library compatibility
 # - Both compilation and precompiled flows for comprehensive coverage
 # - Cross-platform compatibility validation for aarch64 architecture
@@ -109,9 +109,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Configure git safe directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Cache build-tmp directory
+        # Test-only artifacts (kept 1 day, used only by this workflow's spec
+        # jobs); gems ship only from push_*, so a poisoned cache cannot reach a
+        # release. zizmor flags this step through its publisher-trigger
+        # heuristic alone.
+        # zizmor: ignore[cache-poisoning]
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ext/build-tmp
@@ -142,7 +148,7 @@ jobs:
       fail-fast: false
       matrix:
         ruby:
-          - '4.1.0-preview1'
+          - '4.1'
           - '4.0'
           - '3.4'
           - '3.3'
@@ -151,8 +157,6 @@ jobs:
         include:
           - ruby: '3.4'
             coverage: 'true'
-          - ruby: 'jruby-10.0'
-            continue-on-error: true
     runs-on: ubuntu-${{ matrix.ubuntu-version }}-arm
     steps:
       - name: Disable needrestart
@@ -161,11 +165,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Remove Gemfile.lock for Ruby preview
-        if: contains(matrix.ruby, 'preview')
-        run: rm -f Gemfile.lock
+          persist-credentials: false
       - name: Set up Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: ${{matrix.ruby}}
           bundler-cache: false
@@ -202,11 +204,9 @@ jobs:
       - name: Install dependencies
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
           bundle install
       - name: Build gem with mini_portile
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
           set -e
           cd ext && bundle exec rake
@@ -220,7 +220,6 @@ jobs:
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
           KAFKA_SSL_ENABLED: "true"
-        continue-on-error: ${{ matrix.continue-on-error || false }}
         run: |
           bundle exec rake test
 
@@ -228,12 +227,7 @@ jobs:
         run: bin/verify_kafka_warnings
 
       - name: Run integration specs (compiled flow)
-        continue-on-error: ${{ matrix.continue-on-error || false }}
-        run: |
-          for file in $(ls spec/integrations/*_spec.rb); do
-            echo "Running $file with Ruby ${{ matrix.ruby }}";
-            bundle exec ruby "$file" || exit 1;
-          done
+        run: bin/integrations
 
   specs_precompiled:
     timeout-minutes: 60
@@ -242,7 +236,7 @@ jobs:
       fail-fast: false
       matrix:
         ruby:
-          - '4.1.0-preview1'
+          - '4.1'
           - '4.0'
           - '3.4'
           - '3.3'
@@ -256,16 +250,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Remove Gemfile.lock for Ruby preview
-        if: contains(matrix.ruby, 'preview')
-        run: rm -f Gemfile.lock
+          persist-credentials: false
       - name: Download precompiled library
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: librdkafka-precompiled-ubuntu-aarch64-complementary
           path: ext/
       - name: Set up Ruby
-        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: false
@@ -340,11 +332,7 @@ jobs:
         env:
           RDKAFKA_EXT_PATH: ${{ github.workspace }}/ext
           RDKAFKA_PRECOMPILED: "true"
-        run: |
-          for file in $(ls spec/integrations/*_spec.rb); do
-            echo "Running $file with Ruby ${{ matrix.ruby }} (precompiled)";
-            bundle exec ruby "$file" || exit 1;
-          done
+        run: bin/integrations
 
   ci-success:
     name: CI Linux Complementary Ubuntu aarch64 GNU Success

@@ -19,6 +19,8 @@
 
 require "rdkafka"
 require "securerandom"
+require_relative "support/wait_for_topic"
+require_relative "support/testing"
 
 $stdout.sync = true
 
@@ -49,6 +51,7 @@ end
 
 admin = Rdkafka::Config.new("bootstrap.servers": BOOTSTRAP).admin
 admin.create_topic(TOPIC, 1, 1).wait(max_wait_timeout_ms: WAIT_MS)
+WaitForTopic.wait_for_topic(admin, TOPIC, partitions: 1)
 admin.close
 
 # Scenario 1: the native close fails
@@ -57,7 +60,7 @@ begin
   consumer.subscribe(TOPIC)
   wait_for_assignment(consumer)
 
-  consumer.instance_variable_get(:@native_kafka).with_inner do |inner|
+  consumer.with_inner do |inner|
     Rdkafka::Bindings.rd_kafka_consumer_close(inner)
   end
 

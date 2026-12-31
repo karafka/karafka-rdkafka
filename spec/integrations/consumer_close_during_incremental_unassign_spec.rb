@@ -22,6 +22,7 @@
 
 require_relative "support/mock_cluster"
 require "securerandom"
+require_relative "support/assert"
 
 TOPIC = "it-consumer-close-during-incremental-unassign-#{SecureRandom.hex(6)}"
 SESSION_TIMEOUT_MS = 6_000
@@ -73,7 +74,7 @@ COMMIT_DELAYS_MS.each do |commit_delay_ms|
       deadline = now + 10
 
       while consumed < MESSAGES
-        exit(1) if now > deadline
+        assert(now <= deadline, "consumed #{consumed} of #{MESSAGES} messages within 10s")
 
         consumed += 1 if consumer.poll(100)
       end
@@ -86,20 +87,26 @@ COMMIT_DELAYS_MS.each do |commit_delay_ms|
       deadline = now + 10
 
       until listener.revoked
-        exit(1) if now > deadline
+        assert(now <= deadline, "partitions not revoked within 10s after unsubscribe")
 
         consumer.poll(10)
       end
 
-      exit(1) unless consumer.assignment.empty?
+      assert(consumer.assignment.empty?, "assignment after revoke: #{consumer.assignment.to_h.inspect}")
 
       started_at = now
       consumer.close
       close_ms = (now - started_at) * 1_000
 
-      exit(1) unless close_ms >= commit_delay_ms / 2
-      exit(1) unless cluster.request_timestamps(:leave_group).size == 1
-      exit(1) unless close_ms < SESSION_TIMEOUT_MS
+      context = "commit delay #{commit_delay_ms}ms, close took #{close_ms.round}ms"
+
+      assert(close_ms >= commit_delay_ms / 2, "close did not wait for the delayed commit (#{context})")
+      assert_equal(
+        1,
+        cluster.request_timestamps(:leave_group).size,
+        "LeaveGroup requests sent by close (#{context})"
+      )
+      assert(close_ms < SESSION_TIMEOUT_MS, "close took the session timeout #{SESSION_TIMEOUT_MS}ms (#{context})")
     ensure
       consumer.close
     end

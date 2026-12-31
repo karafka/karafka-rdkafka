@@ -15,6 +15,35 @@ module Rdkafka
         :_private, :pointer
     end
 
+    # FFI struct representing the payload or key of a produced message (rd_kafka_vu_t, u.mem)
+    class ProduceArgumentBytes < FFI::Struct
+      layout :pointer, :pointer,
+        :size, :size_t
+    end
+
+    # FFI struct representing a header of a produced message (rd_kafka_vu_t, u.header)
+    class ProduceArgumentHeader < FFI::Struct
+      layout :name, :pointer,
+        :value, :pointer,
+        :size, :ssize_t
+    end
+
+    # FFI union representing the value of a rd_kafka_produceva argument (rd_kafka_vu_t, u)
+    class ProduceArgumentValue < FFI::Union
+      layout :int32, :int32,
+        :int64, :int64,
+        :pointer, :pointer,
+        :bytes, ProduceArgumentBytes,
+        :header, ProduceArgumentHeader,
+        :_pad, [:char, 64]
+    end
+
+    # FFI struct representing a rd_kafka_produceva argument (rd_kafka_vu_t)
+    class ProduceArgument < FFI::Struct
+      layout :vtype, :int,
+        :value, ProduceArgumentValue
+    end
+
     # FFI struct representing a topic partition (rd_kafka_topic_partition_t)
     class TopicPartition < FFI::Struct
       layout :topic, :string,

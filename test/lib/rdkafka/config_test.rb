@@ -38,23 +38,58 @@ describe Rdkafka::Config do
 
     unless RUBY_PLATFORM == "java"
       it "expect to start new logger thread after fork and work" do
+        # The parent's logger thread dies in the child: start it here so the child always
+        # exercises restarting a dead thread, whatever test ran before
+        described_class.ensure_log_thread
         reader, writer = IO.pipe
 
         pid = fork do
-          $stdout.reopen(writer)
-          described_class.logger = Logger.new($stdout)
           reader.close
-          producer = rdkafka_producer_config(debug: "all").producer
-          producer.close
-          writer.close
-          sleep(1)
+          ok = false
+          begin
+            log = StringIO.new
+            described_class.logger = Logger.new(log)
+            # Drop whatever the parent had queued so only the child's own librdkafka logs count
+            described_class.log_queue.clear
+            producer = rdkafka_producer_config(debug: "all").producer
+            producer.close
+            # Bounded wait for the restarted logger thread to write a line: a loaded runner can
+            # need well over a second for the first one
+            deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+            until log.string != "" || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+              sleep(0.05)
+            end
+            writer.write(log.string)
+            ok = true
+          rescue Exception => e
+            # exit! ends the process before Ruby prints the exception: show it here
+            $stderr.puts(e.full_message)
+          ensure
+            writer.close
+            # Never run the parent's Minitest at_exit hooks in the child, whatever happened
+            exit!(ok ? 0 : 1)
+          end
         end
 
         writer.close
-        Process.wait(pid)
-        output = reader.read
+        begin
+          output = reader.read
+          _, status = Process.waitpid2(pid)
+        ensure
+          reader.close
+          # A hung child must not outlive the test: kill and reap it unless already reaped
+          if status.nil?
+            begin
+              Process.kill(:KILL, pid)
+              Process.waitpid(pid)
+            rescue Errno::ESRCH
+              # the timeout landed after waitpid2 reaped the child but before status was set
+            end
+          end
+        end
 
-        assert_operator(output.split("\n").size, :>=, 20)
+        assert_predicate(status, :success?)
+        assert_includes(output, "rdkafka:", "the logger thread wrote no librdkafka log in the child")
       end
     end
   end
