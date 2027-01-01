@@ -1077,6 +1077,40 @@ describe Rdkafka::Producer do
     assert_equal("x" * 70_000, message.headers["big"])
   end
 
+  describe "a String subclass with its own #to_s as a header" do
+    let(:sub_class) do
+      Class.new(String) do
+        def to_s
+          "FILTERED"
+        end
+      end
+    end
+
+    it "sends the #to_s as a header value, not the raw string" do
+      headers = { "name" => sub_class.new("raw") }
+      report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
+      message = wait_for_message(topic: topic, delivery_report: report)
+
+      assert_equal("FILTERED", message.headers["name"])
+    end
+
+    it "sends the #to_s as a header name, not the raw string" do
+      headers = { sub_class.new("raw") => "value" }
+      report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
+      message = wait_for_message(topic: topic, delivery_report: report)
+
+      assert_equal("value", message.headers["FILTERED"])
+    end
+
+    it "sends the #to_s as an array element, not the raw string" do
+      headers = { "name" => [sub_class.new("raw")] }
+      report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
+      message = wait_for_message(topic: topic, delivery_report: report)
+
+      assert_equal("FILTERED", message.headers["name"])
+    end
+  end
+
   it "keeps the message buffer after a header with a long name and an array of values" do
     message = { topic: topic, payload: "payload", headers: { "x" * 10_000 => ["value"] * 60 } }
     first = producer.produce(**message)

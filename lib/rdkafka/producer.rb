@@ -580,10 +580,8 @@ module Rdkafka
       # close making `with_inner` raise `ClosedInnerError`, or a header value whose `#to_s` raises)
       # would orphan the handle in the registry forever, since nothing else will ever resolve it.
       begin
-        # Produce the message
-        # Convert non-String header names and values once, before the choice of native call, so
-        # that their converted size counts in the {MessageBuffer::MAX_CONTENT_SIZE} limit and the
-        # native call gets the bytes the size check measured.
+        # Produce the message. Header names and values become Strings once here, before the choice
+        # of native call (see {#convert_headers}).
         headers = convert_headers(headers)
 
         headers_size = 0
@@ -708,7 +706,8 @@ module Rdkafka
     # @param partition [Integer]
     # @param timestamp [Integer] timestamp in milliseconds, 0 for the current time
     # @param delivery_handle [DeliveryHandle]
-    # @param headers [Hash{String => String, Array<String>}, nil]
+    # @param headers [Hash{String => String, Array<String>}, Array, nil] names and values already
+    #   converted to Strings by {#convert_headers}, as a Hash or as an Array of pairs
     # @param headers_count [Integer]
     # @return [Integer] response code
     def produce_buffered(
@@ -764,7 +763,8 @@ module Rdkafka
     # @param partition [Integer, #to_int]
     # @param timestamp [Integer] timestamp in milliseconds, 0 for the current time
     # @param delivery_handle [DeliveryHandle]
-    # @param headers [Hash{String => String, Array<String>}, nil]
+    # @param headers [Hash{String => String, Array<String>}, Array, nil] names and values already
+    #   converted to Strings by {#convert_headers}, as a Hash or as an Array of pairs
     # @return [Integer] response code
     def produce_variadic(
       topic_ref, payload, payload_size, key, key_size, partition, timestamp, delivery_handle, headers
@@ -803,7 +803,8 @@ module Rdkafka
     # Converts header names and values to Strings once, before the choice of native call, so that a
     # value's converted size counts in the {MessageBuffer::MAX_CONTENT_SIZE} limit and the native
     # call gets the bytes the size check measured. Returns the given object unchanged when every
-    # name and value is already a String, so the common case allocates nothing.
+    # name and value is already a String, so the common case allocates nothing. A String subclass is
+    # not taken for a String: its own `#to_s` runs, as it did before the conversion moved here.
     #
     # @param headers [Hash, Array, nil]
     # @return [Hash, Array, nil] names and values as Strings
@@ -811,8 +812,9 @@ module Rdkafka
       return headers if !headers || headers.empty?
 
       headers.each do |name, value|
-        next if name.is_a?(String) &&
-          (value.is_a?(String) || (value.is_a?(Array) && value.all?(String)))
+        next if name.instance_of?(String) &&
+          (value.instance_of?(String) ||
+            (value.is_a?(Array) && value.all? { |element| element.instance_of?(String) }))
 
         return headers.map { |n, v| [n.to_s, v.is_a?(Array) ? v.map(&:to_s) : v.to_s] }
       end
