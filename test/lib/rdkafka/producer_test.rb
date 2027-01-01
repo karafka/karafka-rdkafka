@@ -917,8 +917,9 @@ describe Rdkafka::Producer do
         topic
         header = Object.new
         header.define_singleton_method(:to_s) { Fiber.yield }
-        # Put an idle buffer in the thread slot: with an empty one each fiber would get a fresh
-        # buffer and the test could not notice the two fibers sharing one
+        # Warm up the slot so the builder reuses a buffer. The `#to_s` that switches fibers runs
+        # before the buffer is taken, so this checks both messages arrive intact; the guard against
+        # two fibers sharing a buffer is covered by the fiber-scheduler test below.
         producer.produce(topic: topic, payload: "warmup", key: "warmup").wait
         builder = Fiber.new do
           producer.produce(
@@ -945,6 +946,117 @@ describe Rdkafka::Producer do
         )
       end
     end
+  end
+
+  it "gives each fiber its own buffer when they block on the client mutex" do
+    # A produce holds the thread's message buffer while `with_inner` takes the client mutex. Under a
+    # fiber scheduler a contended mutex switches to another fiber of the same thread, which must get
+    # its own buffer and not the one the first fiber is still filling.
+    scheduler = Class.new do
+      def initialize
+        @blocked = 0
+        @ready = []
+        @reader, @writer = IO.pipe
+      end
+
+      def fiber(&block)
+        Fiber.new(blocking: false, &block).tap(&:resume)
+      end
+
+      def block(*)
+        @blocked += 1
+        Fiber.yield
+      ensure
+        @blocked -= 1
+      end
+
+      def unblock(*args)
+        @ready << args.last
+        @writer.write_nonblock(".")
+      rescue IO::WaitWritable
+        nil
+      end
+
+      def kernel_sleep(seconds = nil)
+        current = Fiber.current
+        Thread.new do
+          sleep(seconds || 0)
+          unblock(nil, current)
+        end
+        block
+      end
+
+      def io_wait(_io, events, _timeout)
+        events
+      end
+
+      def fiber_interrupt(_fiber, _exception)
+      end
+
+      def close
+        while @blocked.positive? || !@ready.empty?
+          fiber = @ready.shift
+          if fiber
+            fiber.resume
+          else
+            raise "the fiber scheduler stalled" unless IO.select([@reader], nil, nil, 10)
+
+            @reader.read_nonblock(100)
+          end
+        end
+      end
+    end
+
+    # The first produce claims the client handle for this thread, so the fibers below run on another
+    # thread and take the mutex path in `with_inner`, where they can contend for it
+    producer.produce(topic: topic, payload: "own", key: "own").wait
+
+    mutex = producer.instance_variable_get(:@native_kafka).instance_variable_get(:@access_mutex)
+    results = Queue.new
+    warmed = Queue.new
+    held = Queue.new
+
+    builder = Thread.new do
+      # Put an idle buffer in this thread's slot, so a fiber that blocks reuses it and a second
+      # fiber reaching acquire would share it
+      producer.produce(topic: topic, payload: "warm", key: "warm").wait
+      warmed.push(true)
+      held.pop
+      Fiber.set_scheduler(scheduler.new)
+      %w[A B C].each do |name|
+        Fiber.schedule do
+          results << producer.produce(
+            topic: topic, payload: name * 10, key: "key#{name}", headers: { "h" => name }
+          )
+        rescue => e
+          results << e
+        end
+      end
+    end
+
+    holder = Thread.new do
+      warmed.pop
+      mutex.synchronize do
+        held.push(true)
+        sleep 1
+      end
+    end
+
+    raise "the builder thread hung" unless builder.join(20)
+    holder.join
+
+    produced = Array.new(3) { results.pop }
+
+    assert_empty(produced.grep(StandardError).map(&:message))
+
+    messages = produced.map { |handle| wait_for_message(topic: topic, delivery_report: handle.wait) }
+
+    assert_equal(%w[AAAAAAAAAA BBBBBBBBBB CCCCCCCCCC], messages.map(&:payload).sort)
+    assert_equal(%w[keyA keyB keyC], messages.map(&:key).sort)
+    assert_equal(
+      [{ "h" => "A" }, { "h" => "B" }, { "h" => "C" }],
+      messages.map(&:headers).sort_by { |headers| headers["h"] }
+    )
   end
 
   it "destroys the native error of a failed produce" do
@@ -1047,13 +1159,12 @@ describe Rdkafka::Producer do
     end
 
     it "reuses the message buffer after a message and after a header raised" do
-      exploding = Object.new
-      exploding.define_singleton_method(:to_s) { raise("boom") }
-
       produce(payload: "first")
       described_class::MessageBuffer.expects(:new).never
 
-      assert_raises(RuntimeError) { produce(headers: { "exploding" => exploding }) }
+      # A null character in a name makes add_header raise while the buffer is held, so the buffer
+      # has to be released for the next message to reuse it
+      assert_raises(ArgumentError) { produce(headers: { "a\0b" => "value" }) }
       produce(payload: "second")
     end
   end
