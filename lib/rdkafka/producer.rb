@@ -581,6 +581,11 @@ module Rdkafka
       # would orphan the handle in the registry forever, since nothing else will ever resolve it.
       begin
         # Produce the message
+        # Convert non-String header names and values once, before the choice of native call, so
+        # that their converted size counts in the {MessageBuffer::MAX_CONTENT_SIZE} limit and the
+        # native call gets the bytes the size check measured.
+        headers = convert_headers(headers)
+
         headers_size = 0
         headers_count = 0
         measure_headers(headers) do |size, count|
@@ -669,10 +674,9 @@ module Rdkafka
     end
 
     # Yields the totals instead of returning them, because an Array would be one more allocation per
-    # message. The size only includes Strings, because a `#to_s` of anything else must run once per
-    # message.
+    # message. Names and values are already Strings ({#convert_headers}), so every one is counted.
     #
-    # @param headers [Hash, nil]
+    # @param headers [Hash, Array, nil]
     # @yieldparam size [Integer] number of bytes in the names, once per header, and in the values
     # @yieldparam count [Integer] number of headers, where each value of an array is one
     def measure_headers(headers)
@@ -682,13 +686,13 @@ module Rdkafka
       count = 0
 
       headers.each do |name, value|
-        size += name.bytesize if name.is_a?(String)
+        size += name.bytesize
 
         if value.is_a?(Array)
-          value.each { |element| size += element.bytesize if element.is_a?(String) }
+          value.each { |element| size += element.bytesize }
           count += value.size
         else
-          size += value.bytesize if value.is_a?(String)
+          size += value.bytesize
           count += 1
         end
       end
@@ -796,21 +800,40 @@ module Rdkafka
       end
     end
 
-    # Yields the name and value of each header, once per value for an array of values (KIP-82)
+    # Converts header names and values to Strings once, before the choice of native call, so that a
+    # value's converted size counts in the {MessageBuffer::MAX_CONTENT_SIZE} limit and the native
+    # call gets the bytes the size check measured. Returns the given object unchanged when every
+    # name and value is already a String, so the common case allocates nothing.
     #
-    # @param headers [Hash{String => String, Array<String>}, nil]
+    # @param headers [Hash, Array, nil]
+    # @return [Hash, Array, nil] names and values as Strings
+    def convert_headers(headers)
+      return headers if !headers || headers.empty?
+
+      headers.each do |name, value|
+        next if name.is_a?(String) &&
+          (value.is_a?(String) || (value.is_a?(Array) && value.all?(String)))
+
+        return headers.map { |n, v| [n.to_s, v.is_a?(Array) ? v.map(&:to_s) : v.to_s] }
+      end
+
+      headers
+    end
+
+    # Yields the name and value of each header, once per value for an array of values (KIP-82).
+    # Names and values are already Strings ({#convert_headers}).
+    #
+    # @param headers [Hash{String => String, Array<String>}, Array, nil]
     # @yieldparam name [String]
     # @yieldparam value [String]
     def each_header(headers)
       return if !headers || headers.empty?
 
-      headers.each do |key, value|
-        name = key.to_s
-
+      headers.each do |name, value|
         if value.is_a?(Array)
-          value.each { |element| yield(name, element.to_s) }
+          value.each { |element| yield(name, element) }
         else
-          yield(name, value.to_s)
+          yield(name, value)
         end
       end
     end

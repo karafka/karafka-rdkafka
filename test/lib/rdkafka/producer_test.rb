@@ -1003,6 +1003,21 @@ describe Rdkafka::Producer do
       end
     end
 
+    {
+      "value" => ->(header) { { "name" => header } },
+      "name" => ->(header) { { header => "name" } },
+      "array of values" => ->(header) { { "name" => [header] } }
+    }.each do |part, build|
+      it "uses the variadic one for a header with a large #to_s #{part}" do
+        Rdkafka::Bindings.expects(:rd_kafka_produceva).never
+
+        header = Object.new
+        header.define_singleton_method(:to_s) { "x" * 65_533 }
+
+        produce(headers: build.call(header))
+      end
+    end
+
     it "reserves room for every header, with each value of an array as one" do
       described_class::MessageBuffer.any_instance.expects(:reserve).with(5)
 
@@ -1048,6 +1063,18 @@ describe Rdkafka::Producer do
     report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
 
     assert_equal(headers, wait_for_message(topic: topic, delivery_report: report).headers)
+  end
+
+  it "delivers a message with a non-String header whose #to_s is large" do
+    Rdkafka::Bindings.expects(:rd_kafka_produceva).never
+
+    header = Object.new
+    header.define_singleton_method(:to_s) { "x" * 70_000 }
+
+    report = producer.produce(topic: topic, payload: "payload", headers: { "big" => header }).wait
+    message = wait_for_message(topic: topic, delivery_report: report)
+
+    assert_equal("x" * 70_000, message.headers["big"])
   end
 
   it "keeps the message buffer after a header with a long name and an array of values" do
