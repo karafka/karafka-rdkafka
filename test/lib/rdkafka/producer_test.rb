@@ -952,60 +952,6 @@ describe Rdkafka::Producer do
     # A produce holds the thread's message buffer while `with_inner` takes the client mutex. Under a
     # fiber scheduler a contended mutex switches to another fiber of the same thread, which must get
     # its own buffer and not the one the first fiber is still filling.
-    scheduler = Class.new do
-      def initialize
-        @blocked = 0
-        @ready = []
-        @reader, @writer = IO.pipe
-      end
-
-      def fiber(&block)
-        Fiber.new(blocking: false, &block).tap(&:resume)
-      end
-
-      def block(*)
-        @blocked += 1
-        Fiber.yield
-      ensure
-        @blocked -= 1
-      end
-
-      def unblock(*args)
-        @ready << args.last
-        @writer.write_nonblock(".")
-      rescue IO::WaitWritable
-        nil
-      end
-
-      def kernel_sleep(seconds = nil)
-        current = Fiber.current
-        Thread.new do
-          sleep(seconds || 0)
-          unblock(nil, current)
-        end
-        block
-      end
-
-      def io_wait(_io, events, _timeout)
-        events
-      end
-
-      def fiber_interrupt(_fiber, _exception)
-      end
-
-      def close
-        while @blocked.positive? || !@ready.empty?
-          fiber = @ready.shift
-          if fiber
-            fiber.resume
-          else
-            raise "the fiber scheduler stalled" unless IO.select([@reader], nil, nil, 10)
-
-            @reader.read_nonblock(100)
-          end
-        end
-      end
-    end
 
     # The first produce claims the client handle for this thread, so the fibers below run on another
     # thread and take the mutex path in `with_inner`, where they can contend for it
@@ -1022,7 +968,7 @@ describe Rdkafka::Producer do
       producer.produce(topic: topic, payload: "warm", key: "warm").wait
       warmed.push(true)
       held.pop
-      Fiber.set_scheduler(scheduler.new)
+      Fiber.set_scheduler(TestFiberScheduler.new)
       %w[A B C].each do |name|
         Fiber.schedule do
           results << producer.produce(
