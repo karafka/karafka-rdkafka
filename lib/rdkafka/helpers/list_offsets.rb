@@ -30,6 +30,7 @@ module Rdkafka
       #
       # @raise [ClosedAdminError, ClosedConsumerError] when the client is closed
       # @raise [ConfigError] when the background queue is unavailable
+      # @raise [RangeError] when a partition does not fit in a 32-bit integer
       #
       # @example Query earliest and latest offsets
       #   handle = client.list_offsets(
@@ -68,9 +69,14 @@ module Rdkafka
         # Build native topic partition list
         tpl = Rdkafka::Bindings.rd_kafka_topic_partition_list_new(parsed.size)
 
-        parsed.each do |topic, partition, native_offset|
-          Rdkafka::Bindings.rd_kafka_topic_partition_list_add(tpl, topic, partition)
-          Rdkafka::Bindings.rd_kafka_topic_partition_list_set_offset(tpl, topic, partition, native_offset)
+        begin
+          parsed.each do |topic, partition, native_offset|
+            Rdkafka::Bindings.rd_kafka_topic_partition_list_add(tpl, topic, partition)
+            Rdkafka::Bindings.rd_kafka_topic_partition_list_set_offset(tpl, topic, partition, native_offset)
+          end
+        rescue Exception
+          Rdkafka::Bindings.rd_kafka_topic_partition_list_destroy(tpl)
+          raise
         end
 
         # Get a pointer to the queue that our request will be enqueued on
