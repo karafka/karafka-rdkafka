@@ -1,6 +1,7 @@
 # Rdkafka Changelog
 
 ## 0.32.5 (Unreleased)
+- [Fix] Raise before changing anything when `close` is called where it can never finish, from inside `NativeKafka#synchronize` or from a callback on the polling thread (e.g. closing a producer in its delivery callback). It used to raise only after marking the handle closed and stopping the polling thread, so no later `close` ever destroyed it. `Producer#close`, `Consumer#close` and `Admin#close` also remove their GC finalizer only once the handle is closed, so a close that raises leaves the finalizer to destroy the handle. A GC finalizer that runs where `close` cannot finish (an admin's on its polling thread) hands the close to a new thread instead of raising.
 - [Enhancement] Remove most of the per-call cost `0.32.1` added to calls from a thread other than the client's owner (e.g. offsets stored from a worker thread), for both `NativeKafka` and `ShareConsumer`.
 - [Enhancement] Bump the bundled MIT Kerberos (krb5) to `1.22.5` for security fixes. Ported from rdkafka-ruby (#1167).
 - [Enhancement] Lower the CPU cost of `Producer#produce` for messages with up to 64 KB of payload, key and headers (about 30% less process CPU per small message), with 6 fewer allocations per message.

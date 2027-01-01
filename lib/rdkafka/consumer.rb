@@ -281,7 +281,6 @@ module Rdkafka
     # @return [nil]
     def close
       return if closed?
-      ObjectSpace.undefine_finalizer(self)
 
       # The handle stays open until `NativeKafka#close`, so a late or retried closer can get here
       # after the native consumer was already closed
@@ -304,6 +303,10 @@ module Rdkafka
       end
 
       @native_kafka.close
+
+      # Only once closed, so a close that raises keeps the finalizer (see `NativeKafka#close`)
+      ObjectSpace.undefine_finalizer(self)
+
       fail_unresolved_handles
       nil
     end
