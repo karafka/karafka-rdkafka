@@ -7,6 +7,8 @@
 # - `Admin#delete_records` raises and the low watermarks do not move
 # - `Producer#produce` raises and no partition gets the message
 # - `Consumer#commit` raises and the committed offsets do not change
+# - `Producer#send_offsets_to_transaction` raises, its transaction is aborted and the committed
+#   offsets do not change
 #
 # Requires a running Kafka broker at localhost:9092.
 #
@@ -29,6 +31,7 @@ config = { "bootstrap.servers": "localhost:9092" }
 admin = Rdkafka::Config.new(config).admin
 producer = Rdkafka::Config.new(config).producer
 consumer = Rdkafka::Config.new(config.merge("group.id": TOPIC, "enable.auto.commit": false)).consumer
+transactional_producer = Rdkafka::Config.new(config.merge("transactional.id": TOPIC)).producer
 
 offsets_list = lambda do |offsets|
   Rdkafka::Consumer::TopicPartitionList.new.tap do |list|
@@ -54,6 +57,8 @@ begin
 
   consumer.commit(offsets_list.call(PARTITIONS.to_h { |partition| [partition, COMMITTED] }))
 
+  transactional_producer.init_transactions
+
   {
     "Admin#delete_records" => lambda do |partition|
       admin.delete_records(TOPIC => [{ partition: partition, offset: 3 }]).wait(max_wait_timeout_ms: 15_000)
@@ -61,7 +66,17 @@ begin
     "Producer#produce" => lambda do |partition|
       producer.produce(topic: TOPIC, payload: "b", partition: partition).wait(max_wait_timeout_ms: 15_000)
     end,
-    "Consumer#commit" => ->(partition) { consumer.commit(offsets_list.call(partition => 4)) }
+    "Consumer#commit" => ->(partition) { consumer.commit(offsets_list.call(partition => 4)) },
+    "Producer#send_offsets_to_transaction" => lambda do |partition|
+      transactional_producer.begin_transaction
+      begin
+        transactional_producer.send_offsets_to_transaction(consumer, offsets_list.call(partition => 4))
+        transactional_producer.commit_transaction(15_000)
+      rescue RangeError
+        transactional_producer.abort_transaction(15_000)
+        raise
+      end
+    end
   }.each do |name, operation|
     OUT_OF_RANGE.each do |partition|
       error = begin
@@ -80,6 +95,7 @@ begin
     end
   end
 ensure
+  transactional_producer.close
   consumer.close
   producer.close
   admin.close

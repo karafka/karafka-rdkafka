@@ -260,6 +260,7 @@ module Rdkafka
     # @param consumer [Consumer] consumer that owns the given tpls
     # @param tpl [Consumer::TopicPartitionList]
     # @param timeout_ms [Integer] offsets send timeout
+    # @raise [RangeError] when a partition does not fit in a 32-bit integer
     # @note Use **only** in the context of an active transaction
     def send_offsets_to_transaction(consumer, tpl, timeout_ms = Defaults::PRODUCER_SEND_OFFSETS_TIMEOUT_MS)
       closed_producer_check(__method__)

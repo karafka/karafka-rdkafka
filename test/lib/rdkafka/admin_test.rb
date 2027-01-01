@@ -982,6 +982,19 @@ describe Rdkafka::Admin do
     end
   end
 
+  describe "#list_consumer_group_offsets" do
+    it "raises RangeError when a partition does not fit in 32 bits" do
+      list = Rdkafka::Consumer::TopicPartitionList.new
+      list.add_topic_and_partitions_with_offsets("topic", 0 => 1, 2**33 => 1)
+
+      error = assert_raises(RangeError) do
+        admin.list_consumer_group_offsets("group", topic_partition_list: list)
+      end
+
+      assert_equal("#{2**33} does not fit in a 32-bit integer", error.message)
+    end
+  end
+
   describe "#list_offsets" do
     context "when an offset specification is invalid" do
       it "raises ArgumentError before allocating the native list" do

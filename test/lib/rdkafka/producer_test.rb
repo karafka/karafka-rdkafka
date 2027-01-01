@@ -104,6 +104,25 @@ describe Rdkafka::Producer do
     end
   end
 
+  describe "#send_offsets_to_transaction with a partition that does not fit in 32 bits" do
+    it "raises RangeError and destroys the group metadata without calling the native call" do
+      real_destroy = Rdkafka::Bindings.method(:rd_kafka_consumer_group_metadata_destroy)
+      destroyed = []
+      Rdkafka::Bindings.stubs(:rd_kafka_consumer_group_metadata_destroy).with { |cgmetadata| destroyed << cgmetadata }
+      Rdkafka::Bindings.expects(:rd_kafka_send_offsets_to_transaction).never
+
+      list = Rdkafka::Consumer::TopicPartitionList.new
+      list.add_topic_and_partitions_with_offsets("topic", 0 => 1, 2**33 => 1)
+
+      error = assert_raises(RangeError) { producer.send_offsets_to_transaction(consumer, list) }
+
+      assert_equal("#{2**33} does not fit in a 32-bit integer", error.message)
+      assert_equal(1, destroyed.size)
+    ensure
+      destroyed&.each { |cgmetadata| real_destroy.call(cgmetadata) }
+    end
+  end
+
   describe "#produce with topic config alterations" do
     context "when config is not valid" do
       it "expect to raise error" do

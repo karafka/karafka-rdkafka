@@ -298,6 +298,7 @@ module Rdkafka
     #   or aborted; retry on this code
     # @return [ListConsumerGroupOffsetsHandle] handle that can be used to wait for the result
     # @raise [RdkafkaError] when listing the offsets fails
+    # @raise [RangeError] when a partition does not fit in a 32-bit integer
     def list_consumer_group_offsets(group_id, topic_partition_list: nil, require_stable_offsets: false)
       closed_admin_check(__method__)
 
