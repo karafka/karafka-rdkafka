@@ -1013,12 +1013,9 @@ describe Rdkafka::Producer do
     # A produce holds the thread's message buffer while `with_inner` takes the client mutex. Under a
     # fiber scheduler a contended mutex switches to another fiber of the same thread, which must get
     # its own buffer and not the one the first fiber is still filling.
-
-    # The first produce claims the client handle for this thread, so the fibers below run on another
-    # thread and take the mutex path in `with_inner`, where they can contend for it
-    producer.produce(topic: topic, payload: "own", key: "own").wait
-
     mutex = producer.instance_variable_get(:@native_kafka).instance_variable_get(:@access_mutex)
+    # The lazy `topic` has to exist before the fibers produce to it
+    topic
     results = Queue.new
     warmed = Queue.new
     held = Queue.new
@@ -1138,6 +1135,12 @@ describe Rdkafka::Producer do
     end
 
     it "reserves room for every header, with each value of an array as one" do
+      described_class::MessageBuffer.any_instance.expects(:reserve).with(5)
+
+      produce(headers: { "a" => "1", "b" => %w[2 3 4], "c" => "5", "d" => [] })
+    end
+
+    it "reserves room for every header when one of them is not a String" do
       described_class::MessageBuffer.any_instance.expects(:reserve).with(5)
 
       produce(headers: { "a" => "1", "b" => %w[2 3 4], "c" => 5, "d" => [] })
