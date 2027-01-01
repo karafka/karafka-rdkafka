@@ -581,12 +581,10 @@ module Rdkafka
       # would orphan the handle in the registry forever, since nothing else will ever resolve it.
       begin
         # Produce the message. Header names and values become Strings once here, before the choice
-        # of native call (see {#convert_headers}).
-        headers = convert_headers(headers)
-
+        # of native call, and are sized in the same pass (see {#convert_and_measure_headers}).
         headers_size = 0
         headers_count = 0
-        measure_headers(headers) do |size, count|
+        headers = convert_and_measure_headers(headers) do |size, count|
           headers_size = size
           headers_count = count
         end
@@ -671,19 +669,71 @@ module Rdkafka
         content_size <= MessageBuffer::MAX_CONTENT_SIZE
     end
 
-    # Yields the totals instead of returning them, because an Array would be one more allocation per
-    # message. Names and values are already Strings ({#convert_headers}), so every one is counted.
+    # Sizes the headers and, only if a name or value is not already a String, converts them all to
+    # Strings once, before the choice of native call, so that a value's converted size counts in the
+    # {MessageBuffer::MAX_CONTENT_SIZE} limit and the native call gets the bytes the size check
+    # measured. When every name and value is already a String (the common case) they are sized in a
+    # single pass and the given object is returned unchanged, so it allocates nothing; a String
+    # subclass is not taken for a String, so its own `#to_s` runs. Only a header that is not a
+    # String is copied and sized a second time. The totals are yielded, not returned, because an
+    # Array would be one more allocation per message.
     #
     # @param headers [Hash, Array, nil]
     # @yieldparam size [Integer] number of bytes in the names, once per header, and in the values
     # @yieldparam count [Integer] number of headers, where each value of an array is one
-    def measure_headers(headers)
-      return if !headers || headers.empty?
+    # @return [Hash, Array, nil] the names and values for the native call, as Strings
+    def convert_and_measure_headers(headers)
+      return headers if !headers || headers.empty?
 
       size = 0
       count = 0
 
       headers.each do |name, value|
+        unless name.instance_of?(String)
+          return convert_and_measure_converted(headers) { |s, c| yield(s, c) }
+        end
+
+        size += name.bytesize
+
+        if value.instance_of?(String)
+          size += value.bytesize
+          count += 1
+        elsif value.is_a?(Array)
+          value.each do |element|
+            unless element.instance_of?(String)
+              return convert_and_measure_converted(headers) { |s, c| yield(s, c) }
+            end
+
+            size += element.bytesize
+          end
+
+          count += value.size
+        else
+          return convert_and_measure_converted(headers) { |s, c| yield(s, c) }
+        end
+      end
+
+      yield(size, count)
+      headers
+    end
+
+    # Converts every header name and value to a String and yields the totals of the copy. The
+    # fallback of {#convert_and_measure_headers} for a header that is not already a String: it runs
+    # `#to_s` once per name and value, so a String subclass gets its own `#to_s`.
+    #
+    # @param headers [Hash, Array]
+    # @yieldparam size [Integer]
+    # @yieldparam count [Integer]
+    # @return [Array] the names and values as Strings, as an Array of pairs
+    def convert_and_measure_converted(headers)
+      converted = headers.map do |name, value|
+        [name.to_s, value.is_a?(Array) ? value.map(&:to_s) : value.to_s]
+      end
+
+      size = 0
+      count = 0
+
+      converted.each do |name, value|
         size += name.bytesize
 
         if value.is_a?(Array)
@@ -696,6 +746,7 @@ module Rdkafka
       end
 
       yield(size, count)
+      converted
     end
 
     # Produces through `rd_kafka_produceva`, copying the message into a reusable buffer first
@@ -707,7 +758,7 @@ module Rdkafka
     # @param timestamp [Integer] timestamp in milliseconds, 0 for the current time
     # @param delivery_handle [DeliveryHandle]
     # @param headers [Hash{String => String, Array<String>}, Array, nil] names and values already
-    #   converted to Strings by {#convert_headers}, as a Hash or as an Array of pairs
+    #   converted to Strings by {#convert_and_measure_headers}, as a Hash or as an Array of pairs
     # @param headers_count [Integer]
     # @return [Integer] response code
     def produce_buffered(
@@ -764,7 +815,7 @@ module Rdkafka
     # @param timestamp [Integer] timestamp in milliseconds, 0 for the current time
     # @param delivery_handle [DeliveryHandle]
     # @param headers [Hash{String => String, Array<String>}, Array, nil] names and values already
-    #   converted to Strings by {#convert_headers}, as a Hash or as an Array of pairs
+    #   converted to Strings by {#convert_and_measure_headers}, as a Hash or as an Array of pairs
     # @return [Integer] response code
     def produce_variadic(
       topic_ref, payload, payload_size, key, key_size, partition, timestamp, delivery_handle, headers
@@ -800,30 +851,8 @@ module Rdkafka
       end
     end
 
-    # Converts header names and values to Strings once, before the choice of native call, so that a
-    # value's converted size counts in the {MessageBuffer::MAX_CONTENT_SIZE} limit and the native
-    # call gets the bytes the size check measured. Returns the given object unchanged when every
-    # name and value is already a String, so the common case allocates nothing. A String subclass is
-    # not taken for a String: its own `#to_s` runs, as it did before the conversion moved here.
-    #
-    # @param headers [Hash, Array, nil]
-    # @return [Hash, Array, nil] names and values as Strings
-    def convert_headers(headers)
-      return headers if !headers || headers.empty?
-
-      headers.each do |name, value|
-        next if name.instance_of?(String) &&
-          (value.instance_of?(String) ||
-            (value.is_a?(Array) && value.all? { |element| element.instance_of?(String) }))
-
-        return headers.map { |n, v| [n.to_s, v.is_a?(Array) ? v.map(&:to_s) : v.to_s] }
-      end
-
-      headers
-    end
-
     # Yields the name and value of each header, once per value for an array of values (KIP-82).
-    # Names and values are already Strings ({#convert_headers}).
+    # Names and values are already Strings ({#convert_and_measure_headers}).
     #
     # @param headers [Hash{String => String, Array<String>}, Array, nil]
     # @yieldparam name [String]
