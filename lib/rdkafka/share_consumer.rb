@@ -363,6 +363,7 @@ module Rdkafka
     # @raise [ArgumentError] For an unknown acknowledge type
     # @raise [RdkafkaError] When acknowledging fails (for example in implicit mode, or for a
     #   record that is not currently acquired)
+    # @raise [RangeError] When the partition does not fit in a 32-bit integer
     def acknowledge(message, type = :accept)
       ack_type = ACKNOWLEDGE_TYPES.fetch(type) do
         raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"
@@ -408,6 +409,8 @@ module Rdkafka
     #   acknowledged
     # @raise [RdkafkaError] For the first message that cannot be acknowledged, with the same
     #   error {#acknowledge} raises for it
+    # @raise [RangeError] For the first partition that does not fit in a 32-bit integer; the
+    #   messages before it stay acknowledged
     def acknowledge_batch(messages, type = :accept)
       ack_type = ACKNOWLEDGE_TYPES.fetch(type) do
         raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"

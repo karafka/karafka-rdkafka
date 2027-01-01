@@ -197,6 +197,16 @@ describe Rdkafka::ShareConsumer do
         share_consumer.acknowledge(subject)
       end
     end
+
+    [2**31, 2**32 + 1, 2**33, -2**32].each do |partition|
+      it "raises RangeError for partition #{partition}" do
+        record = stub("record", topic: "topic", partition: partition, offset: 0)
+
+        error = assert_raises(RangeError) { share_consumer.acknowledge(record, :reject) }
+
+        assert_equal("#{partition} does not fit in a 32-bit integer", error.message)
+      end
+    end
   end
 
   describe "#acknowledge_batch" do
@@ -219,6 +229,19 @@ describe Rdkafka::ShareConsumer do
         share_consumer.acknowledge_batch(subject)
       end
       assert_match(%r{Error acknowledging topic/0@0}, error.message)
+    end
+
+    [2**31, 2**32 + 1, 2**33, -2**32].each do |partition|
+      it "raises RangeError for a first record with partition #{partition}" do
+        records = [
+          stub("bad record", topic: "topic", partition: partition, offset: 0),
+          stub("second record", topic: "topic", partition: 1, offset: 5)
+        ]
+
+        error = assert_raises(RangeError) { share_consumer.acknowledge_batch(records, :reject) }
+
+        assert_equal("#{partition} does not fit in a 32-bit integer", error.message)
+      end
     end
 
     it "returns nil for no records" do
@@ -513,6 +536,26 @@ describe Rdkafka::ShareConsumer do
         end
         assert_equal(Rdkafka::Bindings::RD_KAFKA_RESP_ERR__STATE, error.rdkafka_response)
         assert_match(%r{Error acknowledging #{topic}/0@1000}, error.message)
+
+        unacknowledged = assert_raises(Rdkafka::RdkafkaError) { share_consumer.poll(500) }
+        assert_match(/#{batch.size - 1} records from previous poll have not been acknowledged/, unacknowledged.message)
+
+        share_consumer.acknowledge_batch(batch.drop(1), :release)
+
+        assert_kind_of(Array, share_consumer.poll(500))
+      end
+
+      it "keeps the records before a partition out of the 32-bit range acknowledged and leaves the rest" do
+        batch = first_batch
+
+        assert_operator(batch.size, :>=, 3)
+
+        out_of_range = stub("out of range", topic: topic, partition: 2**33, offset: batch[1].offset)
+
+        error = assert_raises(RangeError) do
+          share_consumer.acknowledge_batch([batch[0], out_of_range, batch[2]])
+        end
+        assert_equal("#{2**33} does not fit in a 32-bit integer", error.message)
 
         unacknowledged = assert_raises(Rdkafka::RdkafkaError) { share_consumer.poll(500) }
         assert_match(/#{batch.size - 1} records from previous poll have not been acknowledged/, unacknowledged.message)

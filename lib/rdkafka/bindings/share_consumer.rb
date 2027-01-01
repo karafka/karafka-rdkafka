@@ -44,7 +44,7 @@ module Rdkafka
     # The by-coordinates acknowledge variant is the only one we bind: Ruby messages are copies
     # that do not retain the native rd_kafka_message_t pointer, so the message-pointer variants
     # (rd_kafka_share_acknowledge / rd_kafka_share_acknowledge_type) cannot be used safely here.
-    attach_function :rd_kafka_share_acknowledge_offset, [:pointer, :string, :int32, :int64, :int], :int
+    attach_function :rd_kafka_share_acknowledge_offset, [:pointer, :string, CheckedInt32, :int64, :int], :int
 
     attach_function :rd_kafka_share_commit_sync, [:pointer, :int, :pointer], :pointer, blocking: true
     attach_function :rd_kafka_share_commit_async, [:pointer], :pointer
