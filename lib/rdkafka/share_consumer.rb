@@ -370,6 +370,11 @@ module Rdkafka
       end
 
       with_native(__method__) do |native|
+        # The partition of a polled Message is read from a native int32 and cannot be out of
+        # range, so only other objects are checked here. Making the FFI call itself check would
+        # cost a conversion callback for every acknowledged record.
+        Rdkafka::Bindings::CheckedInt32.to_native(message.partition) unless message.is_a?(Message)
+
         response = Rdkafka::Bindings.rd_kafka_share_acknowledge_offset(
           native,
           message.topic,
@@ -427,6 +432,9 @@ module Rdkafka
 
       with_native(__method__) do |native|
         messages.each do |message|
+          # Checked like in {#acknowledge}: only objects that are not polled Messages
+          Rdkafka::Bindings::CheckedInt32.to_native(message.partition) unless message.is_a?(Message)
+
           response = Rdkafka::Bindings.rd_kafka_share_acknowledge_offset(
             native,
             message.topic,
