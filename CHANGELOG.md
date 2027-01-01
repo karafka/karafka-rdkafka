@@ -7,6 +7,7 @@
 - [Enhancement] Add `allow_leaderless:` to `#metadata` so a read still returns when a partition has no leader, reporting that partition with `leader: -1`. Off by default.
 - [Change] Requiring the gem no longer loads the `objspace` standard library. Code that uses its methods (such as `ObjectSpace.memsize_of`) must now require it itself.
 - [Maintenance] `ShareConsumer#close` called from one of the consumer's own callbacks can hang forever. It may now log that it is waiting for the consumer's in-flight calls. Do not close a share consumer from its own callbacks.
+- [Patch] Keep a partition from staying on a broker that is not its leader after two leader changes in quick succession, by patching the bundled librdkafka. A consumer stopped receiving its messages without an error, and a producer failed them with `msg_timed_out`.
 - [Patch] Keep clients connected when the cluster answers a metadata request with no brokers, instead of dropping all their known brokers, sometimes until a restart. `#metadata`, `Admin#describe_topics` and `Admin#describe_cluster` then raise `Rdkafka::RdkafkaError` with code `:partial`.
 
 ## 0.32.4 (2026-12-15)
