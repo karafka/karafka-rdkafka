@@ -107,6 +107,7 @@ module Rdkafka
   end
 end
 
+require_relative "bindings/checked_int32"
 require_relative "bindings/structs"
 require_relative "bindings/polling"
 require_relative "bindings/metadata"

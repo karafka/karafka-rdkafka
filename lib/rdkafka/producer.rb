@@ -260,6 +260,7 @@ module Rdkafka
     # @param consumer [Consumer] consumer that owns the given tpls
     # @param tpl [Consumer::TopicPartitionList]
     # @param timeout_ms [Integer] offsets send timeout
+    # @raise [RangeError] when a partition does not fit in a 32-bit integer
     # @note Use **only** in the context of an active transaction
     def send_offsets_to_transaction(consumer, tpl, timeout_ms = Defaults::PRODUCER_SEND_OFFSETS_TIMEOUT_MS)
       closed_producer_check(__method__)
@@ -492,6 +493,7 @@ module Rdkafka
     #   producing this message
     #
     # @raise [RdkafkaError] When adding the message to rdkafka's queue failed
+    # @raise [RangeError] When the partition does not fit in a 32-bit integer
     def produce(
       topic:,
       payload: nil,
@@ -553,6 +555,8 @@ module Rdkafka
       # If partition is nil, use RD_KAFKA_PARTITION_UA to let librdafka set the partition randomly or
       # based on the key when present.
       partition ||= Rdkafka::Bindings::RD_KAFKA_PARTITION_UA
+      # A variadic call does not go through the checked type
+      Rdkafka::Bindings::CheckedInt32.to_native(partition)
 
       # If timestamp is nil use 0 and let Kafka set one. If an integer or time
       # use it.

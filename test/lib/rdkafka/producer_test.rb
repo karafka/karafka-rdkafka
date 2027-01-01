@@ -62,6 +62,67 @@ describe Rdkafka::Producer do
     end
   end
 
+  describe "#produce with a partition number" do
+    [2**31, 2**32 + 1, 2**33, -2**32].each do |partition|
+      it "raises RangeError for #{partition} without registering a delivery handle" do
+        Rdkafka::Producer::DeliveryHandle.expects(:register).never
+
+        error = assert_raises(RangeError) do
+          producer.produce(topic: topic, payload: "payload", partition: partition)
+        end
+
+        assert_equal("#{partition} does not fit in a 32-bit integer", error.message)
+      end
+
+      it "raises RangeError for #{partition} on the variadic path without registering a delivery handle" do
+        Rdkafka::Producer::DeliveryHandle.expects(:register).never
+
+        error = assert_raises(RangeError) do
+          producer.produce(topic: topic, payload: "x" * 65_537, partition: partition)
+        end
+
+        assert_equal("#{partition} does not fit in a 32-bit integer", error.message)
+      end
+    end
+
+    it "lets librdkafka pick the partition for nil and -1" do
+      [nil, -1].each do |partition|
+        report = producer.produce(topic: topic, payload: "payload", partition: partition).wait
+
+        assert_includes(0..2, report.partition)
+      end
+    end
+
+    it "converts a Float and an object with #to_int" do
+      convertible = stub(to_int: 1)
+
+      [1.9, convertible].each do |partition|
+        report = producer.produce(topic: topic, payload: "payload", partition: partition).wait
+
+        assert_equal(1, report.partition)
+      end
+    end
+  end
+
+  describe "#send_offsets_to_transaction with a partition that does not fit in 32 bits" do
+    it "raises RangeError and destroys the group metadata without calling the native call" do
+      real_destroy = Rdkafka::Bindings.method(:rd_kafka_consumer_group_metadata_destroy)
+      destroyed = []
+      Rdkafka::Bindings.stubs(:rd_kafka_consumer_group_metadata_destroy).with { |cgmetadata| destroyed << cgmetadata }
+      Rdkafka::Bindings.expects(:rd_kafka_send_offsets_to_transaction).never
+
+      list = Rdkafka::Consumer::TopicPartitionList.new
+      list.add_topic_and_partitions_with_offsets("topic", 0 => 1, 2**33 => 1)
+
+      error = assert_raises(RangeError) { producer.send_offsets_to_transaction(consumer, list) }
+
+      assert_equal("#{2**33} does not fit in a 32-bit integer", error.message)
+      assert_equal(1, destroyed.size)
+    ensure
+      destroyed&.each { |cgmetadata| real_destroy.call(cgmetadata) }
+    end
+  end
+
   describe "#produce with topic config alterations" do
     context "when config is not valid" do
       it "expect to raise error" do

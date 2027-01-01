@@ -363,12 +363,18 @@ module Rdkafka
     # @raise [ArgumentError] For an unknown acknowledge type
     # @raise [RdkafkaError] When acknowledging fails (for example in implicit mode, or for a
     #   record that is not currently acquired)
+    # @raise [RangeError] When the partition does not fit in a 32-bit integer
     def acknowledge(message, type = :accept)
       ack_type = ACKNOWLEDGE_TYPES.fetch(type) do
         raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"
       end
 
       with_native(__method__) do |native|
+        # The partition of a polled Message is read from a native int32 and cannot be out of
+        # range, so only other objects are checked here. Making the FFI call itself check would
+        # cost a conversion callback for every acknowledged record.
+        Rdkafka::Bindings::CheckedInt32.to_native(message.partition) unless message.is_a?(Message)
+
         response = Rdkafka::Bindings.rd_kafka_share_acknowledge_offset(
           native,
           message.topic,
@@ -408,14 +414,20 @@ module Rdkafka
     #   acknowledged
     # @raise [RdkafkaError] For the first message that cannot be acknowledged, with the same
     #   error {#acknowledge} raises for it
+    # @raise [RangeError] For the first partition that does not fit in a 32-bit integer; the
+    #   messages before it stay acknowledged
     def acknowledge_batch(messages, type = :accept)
       ack_type = ACKNOWLEDGE_TYPES.fetch(type) do
         raise ArgumentError, "Unknown acknowledge type: #{type.inspect} (expected one of #{ACKNOWLEDGE_TYPES.keys.map(&:inspect).join(", ")})"
       end
 
+      check_partitions = false
+
       invalid = messages.index do |message|
-        !(message.is_a?(Message) ||
-          (message.respond_to?(:topic) && message.respond_to?(:partition) && message.respond_to?(:offset)))
+        next false if message.is_a?(Message)
+
+        check_partitions = true
+        !(message.respond_to?(:topic) && message.respond_to?(:partition) && message.respond_to?(:offset))
       end
 
       if invalid
@@ -424,6 +436,10 @@ module Rdkafka
 
       with_native(__method__) do |native|
         messages.each do |message|
+          # Checked like in {#acknowledge}, but only when the validation pass above saw an entry
+          # that is not a polled Message, so a batch of only Messages pays no per-record check
+          Rdkafka::Bindings::CheckedInt32.to_native(message.partition) if check_partitions
+
           response = Rdkafka::Bindings.rd_kafka_share_acknowledge_offset(
             native,
             message.topic,

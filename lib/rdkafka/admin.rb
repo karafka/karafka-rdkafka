@@ -298,6 +298,7 @@ module Rdkafka
     #   or aborted; retry on this code
     # @return [ListConsumerGroupOffsetsHandle] handle that can be used to wait for the result
     # @raise [RdkafkaError] when listing the offsets fails
+    # @raise [RangeError] when a partition does not fit in a 32-bit integer
     def list_consumer_group_offsets(group_id, topic_partition_list: nil, require_stable_offsets: false)
       closed_admin_check(__method__)
 
@@ -333,6 +334,7 @@ module Rdkafka
     # @param topic_partition_list [TopicPartitionList] partitions with the offsets to commit
     # @return [AlterConsumerGroupOffsetsHandle] handle that can be used to wait for the result
     # @raise [RdkafkaError] when altering the offsets fails
+    # @raise [RangeError] when a partition does not fit in a 32-bit integer
     def alter_consumer_group_offsets(group_id, topic_partition_list)
       closed_admin_check(__method__)
 
@@ -369,6 +371,7 @@ module Rdkafka
     # @param topic_partition_list [TopicPartitionList] partitions whose offsets to delete
     # @return [DeleteConsumerGroupOffsetsHandle] handle that can be used to wait for the result
     # @raise [RdkafkaError] when deleting the offsets fails
+    # @raise [RangeError] when a partition does not fit in a 32-bit integer
     def delete_consumer_group_offsets(group_id, topic_partition_list)
       closed_admin_check(__method__)
 
@@ -467,6 +470,7 @@ module Rdkafka
     #
     # @return [DeleteRecordsHandle] handle that can be used to wait for the result
     # @raise [RdkafkaError] when deleting records fails
+    # @raise [RangeError] when a partition does not fit in a 32-bit integer
     #
     # @example Delete all messages before offset 100 in one partition, and all data in another
     #   report = admin.delete_records(
@@ -498,16 +502,19 @@ module Rdkafka
 
       tpl = Rdkafka::Bindings.rd_kafka_topic_partition_list_new(parsed.size)
 
-      parsed.each do |topic, partition, native_offset|
-        Rdkafka::Bindings.rd_kafka_topic_partition_list_add(tpl, topic, partition)
-        Rdkafka::Bindings.rd_kafka_topic_partition_list_set_offset(tpl, topic, partition, native_offset)
-      end
+      begin
+        parsed.each do |topic, partition, native_offset|
+          Rdkafka::Bindings.rd_kafka_topic_partition_list_add(tpl, topic, partition)
+          Rdkafka::Bindings.rd_kafka_topic_partition_list_set_offset(tpl, topic, partition, native_offset)
+        end
 
-      # rd_kafka_DeleteRecords_new copies the tpl it is given, so it does not need to (and must
-      # not) outlive this call - it is destroyed below, independently of the wrapping
-      # DeleteRecords_t object.
-      delete_records_ptr = Rdkafka::Bindings.rd_kafka_DeleteRecords_new(tpl)
-      Rdkafka::Bindings.rd_kafka_topic_partition_list_destroy(tpl)
+        # rd_kafka_DeleteRecords_new copies the tpl it is given, so it does not need to (and must
+        # not) outlive this call - it is destroyed below, independently of the wrapping
+        # DeleteRecords_t object.
+        delete_records_ptr = Rdkafka::Bindings.rd_kafka_DeleteRecords_new(tpl)
+      ensure
+        Rdkafka::Bindings.rd_kafka_topic_partition_list_destroy(tpl)
+      end
 
       pointer_array = [delete_records_ptr]
       records_array_ptr = FFI::MemoryPointer.new(:pointer)
