@@ -48,9 +48,10 @@ module Rdkafka
 
       class << self
         # Takes the idle buffer of the current thread, or a new one when it is active. A buffer is
-        # active when a `#to_s` of a header produces another message or switches to another fiber
-        # of the thread while this one is being built. The slot is a thread variable, because
-        # `Thread#[]` is fiber-local.
+        # active while its message is being built. Another fiber of the same thread can reach
+        # {.acquire} before this one is released, when the produce waits on the client mutex under a
+        # fiber scheduler, and it must not fill the buffer this one is still using. The slot is a
+        # thread variable, because `Thread#[]` is fiber-local.
         #
         # @return [MessageBuffer] empty buffer that belongs to the caller until {.release}
         def acquire

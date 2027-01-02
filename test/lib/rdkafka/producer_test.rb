@@ -978,8 +978,9 @@ describe Rdkafka::Producer do
         topic
         header = Object.new
         header.define_singleton_method(:to_s) { Fiber.yield }
-        # Put an idle buffer in the thread slot: with an empty one each fiber would get a fresh
-        # buffer and the test could not notice the two fibers sharing one
+        # Warm up the slot so the builder reuses a buffer. The `#to_s` that switches fibers runs
+        # before the buffer is taken, so this checks both messages arrive intact; the guard against
+        # two fibers sharing a buffer is covered by the fiber-scheduler test below.
         producer.produce(topic: topic, payload: "warmup", key: "warmup").wait
         builder = Fiber.new do
           producer.produce(
@@ -1006,6 +1007,60 @@ describe Rdkafka::Producer do
         )
       end
     end
+  end
+
+  it "gives each fiber its own buffer when they block on the client mutex" do
+    # A produce holds the thread's message buffer while `with_inner` takes the client mutex. Under a
+    # fiber scheduler a contended mutex switches to another fiber of the same thread, which must get
+    # its own buffer and not the one the first fiber is still filling.
+    mutex = producer.instance_variable_get(:@native_kafka).instance_variable_get(:@access_mutex)
+    # The lazy `topic` has to exist before the fibers produce to it
+    topic
+    results = Queue.new
+    warmed = Queue.new
+    held = Queue.new
+
+    builder = Thread.new do
+      # Put an idle buffer in this thread's slot, so a fiber that blocks reuses it and a second
+      # fiber reaching acquire would share it
+      producer.produce(topic: topic, payload: "warm", key: "warm").wait
+      warmed.push(true)
+      held.pop
+      Fiber.set_scheduler(TestFiberScheduler.new)
+      %w[A B C].each do |name|
+        Fiber.schedule do
+          results << producer.produce(
+            topic: topic, payload: name * 10, key: "key#{name}", headers: { "h" => name }
+          )
+        rescue => e
+          results << e
+        end
+      end
+    end
+
+    holder = Thread.new do
+      warmed.pop
+      mutex.synchronize do
+        held.push(true)
+        sleep 1
+      end
+    end
+
+    raise "the builder thread hung" unless builder.join(20)
+    holder.join
+
+    produced = Array.new(3) { results.pop }
+
+    assert_empty(produced.grep(StandardError).map(&:message))
+
+    messages = produced.map { |handle| wait_for_message(topic: topic, delivery_report: handle.wait) }
+
+    assert_equal(%w[AAAAAAAAAA BBBBBBBBBB CCCCCCCCCC], messages.map(&:payload).sort)
+    assert_equal(%w[keyA keyB keyC], messages.map(&:key).sort)
+    assert_equal(
+      [{ "h" => "A" }, { "h" => "B" }, { "h" => "C" }],
+      messages.map(&:headers).sort_by { |headers| headers["h"] }
+    )
   end
 
   it "destroys the native error of a failed produce" do
@@ -1064,7 +1119,28 @@ describe Rdkafka::Producer do
       end
     end
 
+    {
+      "value" => ->(header) { { "name" => header } },
+      "name" => ->(header) { { header => "name" } },
+      "array of values" => ->(header) { { "name" => [header] } }
+    }.each do |part, build|
+      it "uses the variadic one for a header with a large #to_s #{part}" do
+        Rdkafka::Bindings.expects(:rd_kafka_produceva).never
+
+        header = Object.new
+        header.define_singleton_method(:to_s) { "x" * 65_533 }
+
+        produce(headers: build.call(header))
+      end
+    end
+
     it "reserves room for every header, with each value of an array as one" do
+      described_class::MessageBuffer.any_instance.expects(:reserve).with(5)
+
+      produce(headers: { "a" => "1", "b" => %w[2 3 4], "c" => "5", "d" => [] })
+    end
+
+    it "reserves room for every header when one of them is not a String" do
       described_class::MessageBuffer.any_instance.expects(:reserve).with(5)
 
       produce(headers: { "a" => "1", "b" => %w[2 3 4], "c" => 5, "d" => [] })
@@ -1093,13 +1169,12 @@ describe Rdkafka::Producer do
     end
 
     it "reuses the message buffer after a message and after a header raised" do
-      exploding = Object.new
-      exploding.define_singleton_method(:to_s) { raise("boom") }
-
       produce(payload: "first")
       described_class::MessageBuffer.expects(:new).never
 
-      assert_raises(RuntimeError) { produce(headers: { "exploding" => exploding }) }
+      # A null character in a name makes add_header raise while the buffer is held, so the buffer
+      # has to be released for the next message to reuse it
+      assert_raises(ArgumentError) { produce(headers: { "a\0b" => "value" }) }
       produce(payload: "second")
     end
   end
@@ -1109,6 +1184,52 @@ describe Rdkafka::Producer do
     report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
 
     assert_equal(headers, wait_for_message(topic: topic, delivery_report: report).headers)
+  end
+
+  it "delivers a message with a non-String header whose #to_s is large" do
+    Rdkafka::Bindings.expects(:rd_kafka_produceva).never
+
+    header = Object.new
+    header.define_singleton_method(:to_s) { "x" * 70_000 }
+
+    report = producer.produce(topic: topic, payload: "payload", headers: { "big" => header }).wait
+    message = wait_for_message(topic: topic, delivery_report: report)
+
+    assert_equal("x" * 70_000, message.headers["big"])
+  end
+
+  describe "a String subclass with its own #to_s as a header" do
+    let(:sub_class) do
+      Class.new(String) do
+        def to_s
+          "FILTERED"
+        end
+      end
+    end
+
+    it "sends the #to_s as a header value, not the raw string" do
+      headers = { "name" => sub_class.new("raw") }
+      report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
+      message = wait_for_message(topic: topic, delivery_report: report)
+
+      assert_equal("FILTERED", message.headers["name"])
+    end
+
+    it "sends the #to_s as a header name, not the raw string" do
+      headers = { sub_class.new("raw") => "value" }
+      report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
+      message = wait_for_message(topic: topic, delivery_report: report)
+
+      assert_equal("value", message.headers["FILTERED"])
+    end
+
+    it "sends the #to_s as an array element, not the raw string" do
+      headers = { "name" => [sub_class.new("raw")] }
+      report = producer.produce(topic: topic, payload: "payload", headers: headers).wait
+      message = wait_for_message(topic: topic, delivery_report: report)
+
+      assert_equal("FILTERED", message.headers["name"])
+    end
   end
 
   it "keeps the message buffer after a header with a long name and an array of values" do
