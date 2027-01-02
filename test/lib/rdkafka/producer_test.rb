@@ -1358,6 +1358,22 @@ describe Rdkafka::Producer do
       producer.partition_count(TestTopics.example_topic)
     end
 
+    context "when the partition count is not cached" do
+      before do
+        @original_cache = ::Rdkafka::Producer.partition_count_cache
+        ::Rdkafka::Producer.partition_count_cache = Rdkafka::Producer::PartitionCountCache.new
+      end
+
+      after { ::Rdkafka::Producer.partition_count_cache = @original_cache }
+
+      it "queries metadata without the allow_leaderless keyword" do
+        metadata = producer.metadata(TestTopics.example_topic)
+        ::Rdkafka::Metadata.expects(:new).with(anything, TestTopics.example_topic).returns(metadata)
+
+        producer.partition_count(TestTopics.example_topic)
+      end
+    end
+
     context "when the partition count value is already cached" do
       before do
         producer.partition_count(TestTopics.example_topic)

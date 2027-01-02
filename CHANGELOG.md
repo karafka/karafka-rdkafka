@@ -4,7 +4,8 @@
 - **[Breaking]** Raise `RangeError` on JRuby when a partition number does not fit in a 32-bit integer, as on MRI. Such a number used to act on another partition: `delete_records` for partition `2**33` deleted records from partition 0. Ported from rdkafka-ruby (#1179).
 - [Enhancement] Remove most of the per-call cost `0.32.1` added to calls from a thread other than the client's owner (e.g. offsets stored from a worker thread), for both `NativeKafka` and `ShareConsumer`.
 - [Enhancement] Bump the bundled MIT Kerberos (krb5) to `1.22.5` for security fixes. Ported from rdkafka-ruby (#1167).
-- [Enhancement] Lower the CPU cost of `Producer#produce` for messages with up to 64 KB of payload, key and headers (about 30% less process CPU per small message), with 6 fewer allocations per message. Each producing thread keeps up to about 165 KB of native memory for its next message.
+- [Enhancement] Lower the CPU cost of `Producer#produce` for messages with up to 64 KB of payload, key and headers (about 30% less process CPU per small message), with 6 fewer allocations per message.
+- [Enhancement] Add `allow_leaderless:` to `#metadata` so a read still returns when a partition has no leader, reporting that partition with `leader: -1`. Off by default.
 - [Change] Requiring the gem no longer loads the `objspace` standard library. Code that uses its methods (such as `ObjectSpace.memsize_of`) must now require it itself.
 - [Maintenance] `ShareConsumer#close` called from one of the consumer's own callbacks can hang forever. It may now log that it is waiting for the consumer's in-flight calls. Do not close a share consumer from its own callbacks.
 - [Patch] Keep a partition from staying on a broker that is not its leader after two leader changes in quick succession, by patching the bundled librdkafka. A consumer stopped receiving its messages without an error, and a producer failed them with `msg_timed_out`.
